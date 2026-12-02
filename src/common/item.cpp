@@ -6,6 +6,8 @@ using namespace albert;
 
 Item::~Item() {}
 
+Item::Drag::~Drag() = default;
+
 QString Item::inputActionText() const { return text(); }
 
 std::vector<Action> Item::actions() const { return {}; }

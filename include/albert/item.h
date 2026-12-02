@@ -3,6 +3,7 @@
 
 #pragma once
 #include <QStringList>
+#include <QUrl>
 #include <albert/export.h>
 #include <functional>
 #include <vector>
@@ -120,6 +121,17 @@ public:
     /// These are the actions a users can choose to activate. The base implementation returns an empty vector.
     ///
     virtual std::vector<Action> actions() const;
+
+    /// Optional interface for items that can be dragged to other applications.
+    /// Implement alongside Item to expose URLs without changing the Item ABI.
+    class ALBERT_EXPORT Drag
+    {
+    public:
+        virtual ~Drag();
+
+        /// URLs to copy when dragged. Return an empty list to disable dragging.
+        virtual QList<QUrl> dragUrls() const = 0;
+    };
 
     /// Interface class for item observers
     class Observer
