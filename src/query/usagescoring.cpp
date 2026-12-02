@@ -8,6 +8,12 @@ using namespace std;
 
 double UsageScoring::modifiedMatchScore(const ItemKey &key, double match_score) const
 {
+    // Successful calculations should precede even frequently used perfect matches
+    // (whose usage-adjusted scores are below 3). Errors keep their normal rank.
+    if (key.extension_id == QLatin1String("calculator_qalculate")
+        && key.item_id == QLatin1String("qalc-res") && match_score == 1.0)
+        return 3.0;
+
     const auto &it = usage_scores->find(key);
 
     if (match_score == 1.0 && prioritize_perfect_match)

@@ -8,6 +8,7 @@
 #include "query.h"
 #include "queryexecution.h"
 #include "queryresults.h"
+#include "rankitem.h"
 #include "ratelimiter.h"
 #include "session.h"
 #include "frontend.h"
@@ -70,6 +71,38 @@ public:
 };
 
 void AlbertTests::initTestCase() { static MockApp app; }
+
+void AlbertTests::calculator_result_priority()
+{
+    const ItemKey calculation{"calculator_qalculate", "qalc-res"};
+    const ItemKey error{"calculator_qalculate", "qalc-err"};
+    const ItemKey application{"applications", "calculator"};
+    for (bool prioritize_perfect_match : {false, true})
+        for (bool used_calculator : {false, true})
+        {
+            auto history = make_shared<unordered_map<ItemKey, double>>();
+            history->emplace(application, 0.99);
+            history->emplace(error, 0.5);
+            if (used_calculator)
+                history->emplace(calculation, 0.1);
+            UsageScoring scoring{prioritize_perfect_match, 1.0, history};
+            vector<RankItem> results{
+                {StandardItem::make(calculation.item_id, u"123456789"_s, u""_s, {}), 1.0},
+                {StandardItem::make(error.item_id, u"Evaluation error"_s, u""_s, {}), 0.0}
+            };
+            scoring.modifyMatchScores(calculation.extension_id, results);
+            RankItem app{StandardItem::make(application.item_id, u"1"_s, u""_s, {}),
+                         scoring.modifiedMatchScore(application, 1.0)};
+            QVERIFY(results[0] > app);
+            QVERIFY(app < results[0]);
+            QVERIFY(results[0] > results[1]);
+            QCOMPARE(results[1].score, 1.5);
+            QCOMPARE(app.score, prioritize_perfect_match ? 2.99 : 1.99);
+            // Matching item IDs in other plugins must retain ordinary ranking.
+            QCOMPARE(scoring.modifiedMatchScore({"other", "qalc-res"}, 1.0),
+                     prioritize_perfect_match ? 2.0 : 1.0);
+        }
+}
 
 void AlbertTests::topological_sort_linear()
 {

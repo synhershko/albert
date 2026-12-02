@@ -28,6 +28,7 @@ private slots:
 
     void match_config();
     void match_conversion();
+    void calculator_result_priority();
 
     void matcher_empty();
     void matcher_single();
