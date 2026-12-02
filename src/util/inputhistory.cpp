@@ -125,5 +125,6 @@ void InputHistory::setLimit(uint v)
 
         if (d->history.size() > d->max)
             d->history.resize(d->max);
+        resetIterator();
     }
 }

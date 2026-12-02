@@ -66,7 +66,7 @@ public:
 #endif
         {
             DEBG << QString("Busy wait on query: #%1").arg(id);
-            watcher.waitForFinished();
+            try { watcher.waitForFinished(); } catch (...) {}
         }
     }
 
@@ -108,8 +108,10 @@ public:
                         throw runtime_error("QUnhandledException::exception() returned nullptr.");
                 }
             } catch (const exception &e) {
+                at_end = true;
                 WARN << u"GeneratorQueryHandler threw exception:\n"_s << e.what();
             } catch (...) {
+                at_end = true;
                 WARN << u"GeneratorQueryHandler threw unknown exception."_s;
             }
 

@@ -5,6 +5,7 @@
 #include "queryexecution.h"
 #include <QCoroAsyncGenerator>
 #include <QCoroTask>
+#include <QSignalBlocker>
 using namespace Qt::StringLiterals;
 using namespace albert;
 using namespace std;
@@ -15,6 +16,7 @@ class AsyncExecution final : public QueryExecution
     optional<AsyncItemGenerator::iterator> iterator;
     QCoro::Task<> fetch_task;
     bool active;
+    bool failed = false;
 
 public:
 
@@ -29,8 +31,11 @@ public:
 
     ~AsyncExecution()
     {
-        // ~fetch_task deletes the suspended coro awaiting the generator
-        // ~generator deletes the suspended generator coro. Unwinding the frame may block.
+        // QCoro::Task destruction does not cancel a suspended task. Its continuation must
+        // finish before the generator and query context it refers to are destroyed.
+        const QSignalBlocker blocker(this);
+        if (active)
+            QCoro::waitFor(fetch_task);
     }
 
     void cancel() override
@@ -43,7 +48,7 @@ public:
     bool isActive() const override { return active; }
 
     bool canFetchMore() const override {
-        return context.isValid()
+        return !failed && context.isValid()
                && (!iterator
                    // https://github.com/qcoro/qcoro/issues/294
                    || *iterator != const_cast<AsyncItemGenerator&>(*generator).end());
@@ -72,14 +77,16 @@ public:
             else
                 iterator = co_await generator->begin();
 
-            if (*iterator != generator->end())
+            if (context.isValid() && *iterator != generator->end())
                 results.add(::move(**iterator));
 
         } catch (const exception &e) {
+            failed = true;
             WARN << u"AsyncGeneratorQueryHandler threw exception:\n"_s << e.what();
         }
         catch (...)
         {
+            failed = true;
             WARN << u"AsyncGeneratorQueryHandler threw unknown exception."_s;
         }
     }

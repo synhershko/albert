@@ -18,17 +18,22 @@ QueryResults::~QueryResults()
 bool QueryResults::activate(uint item_idx, uint action_idx)
 {
     try {
-        auto &[e, i] = results.at(item_idx);
+        auto [e, i] = results.at(item_idx);
 
         try {
             auto a = i->actions().at(action_idx);
+            // Actions and activation observers may destroy this query or unload the extension.
+            const auto extension_id = e->id();
+            const auto extension_name = e->name();
+            const auto item_id = i->id();
+            const auto item_text = i->text();
 
             INFO << QString("Activating action %1 > %2 > %3 (%4 > %5 > %6) ")
-                        .arg(e->id(), i->id(), a.id, e->name(), i->text(), a.text);
+                        .arg(extension_id, item_id, a.id, extension_name, item_text, a.text);
 
             // Order is cumbersome here
 
-            emit resultActivated(context.query(), e->id(), i->id(), a.id);
+            emit resultActivated(context.query(), extension_id, item_id, a.id);
 
             // May delete the query, due to hide()
             // Note to myself:
@@ -40,13 +45,13 @@ bool QueryResults::activate(uint item_idx, uint action_idx)
             } catch (const exception &exc) {
                 const auto msg = QT_TR_NOOP("Exception in action");
                 const auto fmt = QString("%1:\n\n%2 → %3 → %4\n\n%5");
-                CRIT << fmt.arg(msg, e->id(), i->id(), a.id, exc.what());
-                critical(fmt.arg(tr(msg), e->name(), i->text(), a.text, exc.what()));
+                CRIT << fmt.arg(msg, extension_id, item_id, a.id, exc.what());
+                critical(fmt.arg(tr(msg), extension_name, item_text, a.text, exc.what()));
             } catch (...) {
                 const auto msg = QT_TR_NOOP("Unknown exception in action");
                 const auto fmt = QString("%1:\n\n%2 → %3 → %4");
-                CRIT << fmt.arg(msg, e->id(), i->id(), a.id);
-                critical(fmt.arg(tr(msg), e->name(), i->text(), a.text));
+                CRIT << fmt.arg(msg, extension_id, item_id, a.id);
+                critical(fmt.arg(tr(msg), extension_name, item_text, a.text));
             }
             return a.hide_on_activation;
         }

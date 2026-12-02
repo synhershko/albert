@@ -50,6 +50,16 @@ private slots:
     void index_underscore();
 
     void input_history();
+    void input_history_shrink();
+    void download_lifetime();
+    void download_restart();
+    void generator_failure();
+    void async_generator_failure();
+    void async_generator_destruction();
+    void background_cancellation();
+    void background_callback_destruction();
+    void activation_lifetime();
+    void levenshtein_large_threshold();
 
     // void benchmark_comparison_vanilla_vs_fast_levenshtein();
 

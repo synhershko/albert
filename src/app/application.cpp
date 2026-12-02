@@ -175,7 +175,7 @@ Application::Application(const Config &cfg):
     extension_registry.registerExtension(&plugin_query_handler);
     extension_registry.registerExtension(&triggers_query_handler);
     // Load plugins not before loop is executing
-    QTimer::singleShot(0, [this] { extension_registry.registerExtension(&plugin_provider); });
+    QTimer::singleShot(0, this, [this] { extension_registry.registerExtension(&plugin_provider); });
 
     connect(&frontend, &Frontend::visibleChanged,
             this, [this]{
@@ -196,7 +196,11 @@ Application::Application(const Config &cfg):
             this, reset_session);
 
     connect(&query_engine, &QueryEngine::queryHandlerRemoved,
-            this, reset_session, Qt::QueuedConnection);
+            this, [this, reset_session] {
+                // Join queries while their handlers and result items still exist.
+                session.reset();
+                QTimer::singleShot(0, this, reset_session);
+            });
 
     connect(&hotkey_manager, &HotkeyManager::activated,
             this, &Application::toggle);

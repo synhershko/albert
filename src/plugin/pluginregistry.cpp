@@ -235,6 +235,17 @@ void PluginRegistry::onRegistered(PluginProvider *pp)
 
 void PluginRegistry::onDeregistered(PluginProvider *pp)
 {
+    // Loader callbacks refer to entries in plugins_. Finish them before erasing those entries
+    // or destroying the provider's loaders (which may still be in use by worker threads).
+    if (!loading_plugins_.empty())
+    {
+        QEventLoop loop;
+        connect(this, &PluginRegistry::pluginStateChanged, &loop, [&] {
+            if (loading_plugins_.empty())
+                loop.quit();
+        });
+        loop.exec();
+    }
     const auto filter = [pp](const auto& it){ return &it.second.provider == pp; };
 
     // Unload plugins of this provider
@@ -242,6 +253,8 @@ void PluginRegistry::onDeregistered(PluginProvider *pp)
     unload({v.begin(), v.end()});  // ranges::to
 
     // Remove plugins of this provider
+    for (auto &[id, plugin] : plugins_ | views::filter(filter))
+        disconnect(&plugin.loader, nullptr, this, nullptr);
     erase_if(plugins_, filter);
     emit pluginsChanged();
 

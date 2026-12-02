@@ -1,6 +1,21 @@
 // Copyright (c) 2024-2025 Manuel Schneider
 
 #include "app.h"
+#include "asyncgeneratorqueryhandler.h"
+#include "backgroundexecutor.h"
+#include "download.h"
+#include "generatorqueryhandler.h"
+#include "query.h"
+#include "queryexecution.h"
+#include "queryresults.h"
+#include "usagescoring.h"
+#include <QCoroAsyncGenerator>
+#include <QCoroGenerator>
+#include <QCoroTimer>
+#include <QSemaphore>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QThread>
 #include "extensionplugin.h"
 #include "extensionregistry.h"
 #include "icon.h"
@@ -48,7 +63,7 @@ public:
     const filesystem::path &dataLocation() override { return here; }
 };
 
-void AlbertTests::initTestCase() { new MockApp; }
+void AlbertTests::initTestCase() { static MockApp app; }
 
 void AlbertTests::topological_sort_linear()
 {
@@ -149,10 +164,14 @@ void AlbertTests::plugin_registry()
     };
 
     // Diamond
-    auto *loader0 = new AsyncPluginLoaderMock{"testplugin0"};
-    auto *loader1 = new AsyncPluginLoaderMock{"testplugin1"};
-    auto *loader2 = new AsyncPluginLoaderMock{"testplugin2"};
-    auto *loader3 = new AsyncPluginLoaderMock{"testplugin3"};
+    auto owner0 = make_unique<AsyncPluginLoaderMock>("testplugin0");
+    auto owner1 = make_unique<AsyncPluginLoaderMock>("testplugin1");
+    auto owner2 = make_unique<AsyncPluginLoaderMock>("testplugin2");
+    auto owner3 = make_unique<AsyncPluginLoaderMock>("testplugin3");
+    auto *loader0 = owner0.get();
+    auto *loader1 = owner1.get();
+    auto *loader2 = owner2.get();
+    auto *loader3 = owner3.get();
     loader0->metadata_.plugin_dependencies = {"testplugin1", "testplugin2"};
     loader1->metadata_.plugin_dependencies = {"testplugin3"};
     loader2->metadata_.plugin_dependencies = {"testplugin3"};
@@ -309,6 +328,10 @@ void AlbertTests::plugin_registry()
 
     QCOMPARE(plu_reg.plugins().size(), 1);
     QVERIFY(plu_reg.plugins().contains("testplugin0"));
+    plu_reg.setLoaded("testplugin0", true);
+    ext_reg.deregisterExtension(&provider); // while the async loader is still pending
+    QVERIFY(plu_reg.plugins().empty());
+    QVERIFY(!loader0->instance());
 }
 
 void AlbertTests::bench_tokenizer()
@@ -1160,3 +1183,200 @@ void AlbertTests::input_history()
 //         .run("u16string", u16lookup_strings);
 // }
 
+
+void AlbertTests::input_history_shrink()
+{
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    detail::InputHistory history(file.fileName());
+    history.add("one");
+    history.add("two");
+    history.add("three");
+    QCOMPARE(history.next(), "three");
+    QCOMPARE(history.next(), "two");
+    QCOMPARE(history.next(), "one");
+    history.setLimit(1);
+    QCOMPARE(history.next(), "three");
+    QVERIFY(history.next().isNull());
+    history.setLimit(0);
+    QVERIFY(history.next().isNull());
+    QVERIFY(history.prev().isNull());
+}
+
+void AlbertTests::download_lifetime()
+{
+    QTemporaryDir dir;
+    auto download = make_unique<Download>(QUrl("data:text/plain,test"), dir.filePath("download"));
+    download->start();
+    QVERIFY(download->isActive());
+    download.reset();
+    // A queued start must be discarded when its receiver is destroyed.
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(!QFile::exists(dir.filePath("download")));
+}
+
+void AlbertTests::download_restart()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("download");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("original");
+    file.close();
+    Download download(QUrl("data:text/plain,replacement"), path);
+    QSignalSpy finished(&download, &Download::finished);
+    download.start();
+    download.start();
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(!download.isActive());
+    QVERIFY(!download.error().isEmpty());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), "original");
+    file.close();
+    QVERIFY(file.remove());
+    download.start();
+    QTRY_COMPARE(finished.count(), 2);
+    QVERIFY(download.error().isEmpty());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), "replacement");
+}
+
+namespace {
+class FailingGenerator : public GeneratorQueryHandler
+{
+public:
+    QString id() const override { return "failure"; }
+    QString name() const override { return "Failure"; }
+    QString description() const override { return {}; }
+    ItemGenerator items(QueryContext &) override
+    {
+        throw runtime_error("generator failed");
+        co_return;
+    }
+};
+class FailingAsyncGenerator : public AsyncGeneratorQueryHandler
+{
+public:
+    QString id() const override { return "failure"; }
+    QString name() const override { return "Failure"; }
+    QString description() const override { return {}; }
+    AsyncItemGenerator items(QueryContext &) override
+    {
+        throw runtime_error("async generator failed");
+        co_return;
+    }
+};
+
+class DelayedAsyncGenerator : public AsyncGeneratorQueryHandler
+{
+public:
+    bool resumed = false;
+    bool valid = true;
+    QString id() const override { return "delayed"; }
+    QString name() const override { return "Delayed"; }
+    QString description() const override { return {}; }
+    AsyncItemGenerator items(QueryContext &context) override
+    {
+        QTimer timer;
+        timer.setSingleShot(true);
+        timer.start(10);
+        co_await qCoro(&timer).waitForTimeout();
+        resumed = true;
+        valid = context.isValid();
+        co_return;
+    }
+};
+}
+
+void AlbertTests::generator_failure()
+{
+    FailingGenerator handler;
+    detail::Query query({}, {}, handler, {}, {});
+    QTRY_VERIFY(!query.execution().isActive());
+    QVERIFY(!query.execution().canFetchMore());
+    query.execution().fetchMore();
+    QVERIFY(!query.execution().isActive());
+}
+
+void AlbertTests::async_generator_failure()
+{
+    FailingAsyncGenerator handler;
+    detail::Query query({}, {}, handler, {}, {});
+    QTRY_VERIFY(!query.execution().isActive());
+    QVERIFY(!query.execution().canFetchMore());
+    query.execution().fetchMore();
+    QVERIFY(!query.execution().isActive());
+}
+
+void AlbertTests::async_generator_destruction()
+{
+    DelayedAsyncGenerator handler;
+    auto query = make_unique<detail::Query>(UsageScoring{}, vector<QueryResult>{}, handler, "", "");
+    QVERIFY(query->execution().isActive());
+    query.reset();
+    QVERIFY(handler.resumed);
+    QVERIFY(!handler.valid);
+}
+
+void AlbertTests::background_cancellation()
+{
+    BackgroundExecutor<bool> executor;
+    QSemaphore started, proceed;
+    bool cancelled = false;
+    bool finished = false;
+    executor.parallel = [&](const atomic_bool &abort) {
+        started.release();
+        proceed.acquire();
+        return abort.load();
+    };
+    executor.finish = [&] { cancelled = executor.takeResult(); finished = true; };
+    executor.run();
+    const bool did_start = started.tryAcquire(1, 5000);
+    executor.stop();
+    proceed.release();
+    QVERIFY(did_start);
+    QTRY_VERIFY(finished);
+    QVERIFY(cancelled);
+}
+
+void AlbertTests::background_callback_destruction()
+{
+    auto executor = make_unique<BackgroundExecutor<int>>();
+    executor->parallel = [](const atomic_bool &) { return 1; };
+    executor->finish = [&] { executor.reset(); };
+    executor->run();
+    QTRY_VERIFY(!executor);
+}
+
+void AlbertTests::activation_lifetime()
+{
+    FailingGenerator handler;
+    auto query = make_unique<detail::Query>(UsageScoring{}, vector<QueryResult>{}, handler, "", "");
+    QTRY_VERIFY(!query->execution().isActive());
+    weak_ptr<Item> weak_item;
+    bool retained = false;
+    auto item = StandardItem::make(u"item"_s, u"Item"_s, u""_s, {},
+                                  {{"activate", "Activate", [&] {
+                                        query.reset();
+                                        retained = !weak_item.expired();
+                                    }}});
+    weak_item = item;
+    query->matches().add(std::move(item));
+    QVERIFY(query->matches().activate(0));
+    QVERIFY(retained);
+    QVERIFY(weak_item.expired());
+}
+
+void AlbertTests::levenshtein_large_threshold()
+{
+    Levenshtein distance;
+    QCOMPARE(distance.computePrefixEditDistanceWithLimit("abc", "a", 3), 2u);
+    QCOMPARE(distance.computePrefixEditDistanceWithLimit("abc", "", 3), 3u);
+    QCOMPARE(distance.computePrefixEditDistanceWithLimit("", "a", 3), 0u);
+    QCOMPARE(distance.computePrefixEditDistanceWithLimit(QString(300, 'a'), QString(300, 'b'), 300), 300u);
+    for (const auto &prefix : {QString("a"), QString("ab"), QString("abc"), QString("baab")})
+        for (const auto &value : {QString(), QString("a"), QString("b"), QString("abc"), QString("bbabb")})
+            for (uint limit = 0; limit <= 5; ++limit)
+                QCOMPARE(distance.computePrefixEditDistanceWithLimit(prefix, value, limit) <= limit,
+                         Levenshtein::checkPrefixEditDistance_Legacy(prefix, value, limit));
+}
