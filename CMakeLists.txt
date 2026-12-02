@@ -23,6 +23,12 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# Enable testing before adding plugins so their add_test calls are registered.
+option(BUILD_TESTS "Build tests (Requires QTest)" OFF)
+if (BUILD_TESTS)
+    include(CTest)
+endif()
+
 
 ### Dependencies ##############################################################
 
@@ -641,9 +647,7 @@ endif()
 
 ### Test ######################################################################
 
-option(BUILD_TESTS "Build tests (Requires QTest)" OFF)
 if (BUILD_TESTS)
-    include(CTest)
     find_package(Qt6 REQUIRED COMPONENTS Test)
 
     get_target_property(SRC_TST ${TARGET_LIB} SOURCES)

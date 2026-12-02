@@ -6,10 +6,15 @@
 #include <limits>
 using namespace std;
 
-static constexpr uint8_t max_edit_distance = numeric_limits<uint8_t>().max();
+static constexpr uint max_edit_distance = numeric_limits<uint>().max();
 
 uint Levenshtein::computePrefixEditDistanceWithLimit(const QString &prefix, const QString &string, uint k)
 {
+    if (prefix.isEmpty())
+        return 0;
+    k = min(k, static_cast<uint>(prefix.size()));
+    if (string.isEmpty())
+        return min(static_cast<uint>(prefix.size()), k + 1);
     if (k == 0)
         return string.startsWith(prefix) ? 0 : 1;
 
@@ -41,9 +46,9 @@ uint Levenshtein::computePrefixEditDistanceWithLimit(const QString &prefix, cons
     //g │ 7 │                 3  (2)  3 │ 4   5 │
     //  └───┴───────────────────────────┴───────┘
 
-    uint8_t edit_distance{0};
+    uint edit_distance{0};
     for (uint r=1; r < rows; ++r) {
-        edit_distance = max_edit_distance;
+        edit_distance = r <= k ? cell(r, 0) : max_edit_distance;
 
         if (r>k)
             edit_distance = min(
@@ -59,7 +64,7 @@ uint Levenshtein::computePrefixEditDistanceWithLimit(const QString &prefix, cons
                                  cell(r - 1, c) + 1u, cell(r, c - 1) + 1u})
             );
 
-        if (r<cols-k)
+        if (r + k < cols)
             edit_distance = min(
                 edit_distance,
                 cell(r, r + k) = min({cell(r - 1, r + k - 1) + (prefix[r-1] == string[r + k-1] ? 0u : 1u),
@@ -77,14 +82,14 @@ uint Levenshtein::computePrefixEditDistanceWithLimit(const QString &prefix, cons
 }
 
 
-const uint8_t &Levenshtein::cell(uint r, uint c) const
+const uint &Levenshtein::cell(uint r, uint c) const
 {
-    return matrix[(r)*matrix_cols + c];
+    return matrix[static_cast<size_t>(r)*matrix_cols + c];
 }
 
-uint8_t &Levenshtein::cell(uint r, uint c)
+uint &Levenshtein::cell(uint r, uint c)
 {
-    return matrix[(r)*matrix_cols + c];
+    return matrix[static_cast<size_t>(r)*matrix_cols + c];
 }
 
 
@@ -94,7 +99,7 @@ void Levenshtein::expand_matrix_if_necessary(uint rows, uint cols)
     if (matrix_rows < rows || matrix_cols < cols){
         matrix_rows = max(matrix_rows, rows);
         matrix_cols = max(matrix_cols, cols);
-        matrix.resize(matrix_rows*matrix_cols);
+        matrix.resize(static_cast<size_t>(matrix_rows)*matrix_cols);
         for (uint r = 0; r < matrix_rows; ++r)
             cell(r, 0) = r;
         for (uint c = 0; c < matrix_cols; ++c)

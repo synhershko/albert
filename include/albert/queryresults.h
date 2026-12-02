@@ -3,11 +3,13 @@
 
 #pragma once
 #include <QObject>
+#include <QPointer>
 #include <albert/export.h>
 #include <albert/item.h>
 #include <albert/querycontext.h>
 #include <memory>
 #include <ranges>
+#include <stdexcept>
 #include <vector>
 
 namespace albert
@@ -68,7 +70,10 @@ public:
     ///
     void add(const Extension &extension, ItemPtr auto &&item)
     {
+        const QPointer<QueryResults> guard(this);
         emit resultsAboutToBeInserted(results.size(), results.size());
+        if (!guard)
+            return;
         item->addObserver(this);
         results.emplace_back(&extension, std::forward<decltype(item)>(item));
         emit resultsInserted();
@@ -89,7 +94,10 @@ public:
         {
             const auto count = std::ranges::distance(query_results);
             results.reserve(results.size() + count);
+            const QPointer<QueryResults> guard(this);
             emit resultsAboutToBeInserted(results.size(), results.size() + count - 1);
+            if (!guard)
+                return;
             for (auto&& query_result : query_results)
             {
                 query_result.item->addObserver(this);
@@ -111,7 +119,10 @@ public:
         {
             const auto count = std::ranges::distance(items);
             results.reserve(results.size() + count);
+            const QPointer<QueryResults> guard(this);
             emit resultsAboutToBeInserted(results.size(), results.size() + count - 1);
+            if (!guard)
+                return;
             for (auto&& item : items)
             {
                 item->addObserver(this);
@@ -132,10 +143,17 @@ public:
     /// Removes _count_ results starting from _index_.
     void remove(uint index, uint count = 1)
     {
+        if (count == 0)
+            return;
+        if (index >= results.size() || count > results.size() - index)
+            throw std::out_of_range("Invalid query result removal range.");
         for (auto i = index; i < index + count; ++i)
             results[i].item->removeObserver(this);
 
+        const QPointer<QueryResults> guard(this);
         emit resultsAboutToBeRemoved(index, index + count - 1);
+        if (!guard)
+            return;
         results.erase(results.begin() + index,results.begin() + index + count);
         emit resultsRemoved();
 
@@ -146,7 +164,10 @@ public:
     {
         for (auto&& result : results)
             result.item->removeObserver(this);
+        const QPointer<QueryResults> guard(this);
         emit resultsAboutToBeReset();
+        if (!guard)
+            return;
         results.clear();
         emit resultsReset();
     }

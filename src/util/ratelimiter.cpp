@@ -8,6 +8,7 @@
 #include <chrono>
 #include <mutex>
 #include <queue>
+#include <limits>
 using namespace albert::detail;
 using namespace albert;
 using namespace std::chrono;
@@ -18,43 +19,67 @@ class detail::RateLimiter::Private
 {
 public:
     RateLimiter *q;
-    time_point<system_clock> until;
+    time_point<steady_clock> until;
     queue<QPointer<Acquire>> wait_queue;
-    mutex mtx;
+    mutable mutex mtx;
+    bool scheduled = false;
 
-    inline uint remaining()
+    // Called with mtx held. Clamp to QTimer's supported interval.
+    int remaining() const
     {
-        auto ms = duration_cast<milliseconds>(until - system_clock::now()).count();
-        return static_cast<uint>(max<decltype(ms)>(0, ms));
+        const auto ms = ceil<milliseconds>(until - steady_clock::now()).count();
+        return static_cast<int>(clamp<decltype(ms)>(ms, 0, numeric_limits<int>::max()));
     }
 
-    inline void grantNext()
+    void schedule()
     {
-        lock_guard lock(mtx);
-        while (!wait_queue.empty())
-        {
-            auto *acquire = wait_queue.front().get();
-            wait_queue.pop();
+        scheduled = true;
+        QTimer::singleShot(remaining(), q, [this] { grantNext(); });
+    }
 
-            if (acquire)
+    void grantNext()
+    {
+        QPointer<RateLimiter> owner(q);
+        QPointer<Acquire> acquire;
+        {
+            lock_guard lock(mtx);
+            if (remaining() > 0)
             {
-                emit acquire->granted();  // grant
-                if(q->isLimited()) // if grant has been effectively used cooldown, else next
-                {
-                    QTimer::singleShot(remaining(), q, [this] { grantNext(); });
-                    return;
-                }
+                schedule();
+                return;
+            }
+            while (!wait_queue.empty() && !acquire)
+            {
+                acquire = wait_queue.front();
+                wait_queue.pop();
+            }
+            if (!acquire)
+            {
+                scheduled = false;
+                return;
             }
         }
+
+        // A grant can acquire again or destroy the limiter. Never hold the mutex
+        // across user callbacks, and check its lifetime before touching Private.
+        emit acquire->granted();
+        if (!owner)
+            return;
+
+        lock_guard lock(mtx);
+        scheduled = false;
+        if (!wait_queue.empty())
+            schedule(); // let queued coroutine resumptions establish the next cooldown first
     }
 
-    inline void queueAcquire(Acquire *acquire)
+    void queueAcquire(Acquire *acquire)
     {
         lock_guard lock(mtx);
         wait_queue.push(acquire);
-        if (wait_queue.size() == 1) // trigger
-            QTimer::singleShot(remaining(), q, [this] { grantNext(); });
+        if (!scheduled)
+            schedule();
     }
+
 };
 
 RateLimiter::RateLimiter():
@@ -63,9 +88,17 @@ RateLimiter::RateLimiter():
 
 RateLimiter::~RateLimiter() {}
 
-void RateLimiter::limit(milliseconds delay) { d->until = system_clock::now() + delay; }
+void RateLimiter::limit(milliseconds delay)
+{
+    lock_guard lock(d->mtx);
+    d->until = steady_clock::now() + delay;
+}
 
-bool RateLimiter::isLimited() const { return d->remaining() > 0; }
+bool RateLimiter::isLimited() const
+{
+    lock_guard lock(d->mtx);
+    return d->remaining() > 0;
+}
 
 unique_ptr<Acquire> RateLimiter::acquire()
 {

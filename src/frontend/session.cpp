@@ -18,13 +18,19 @@ Session::Session(QueryEngine &e, Frontend &f) : engine_(e), frontend_(f)
 
 Session::~Session()
 {
+    stopping_ = true;
+    disconnect(&frontend_, nullptr, this, nullptr);
     frontend_.setQuery(nullptr);
+    for (const auto &query : queries_)
+        query->cancel();
 }
 
 void Session::runQuery(const QString &query_string)
 {
+    if (stopping_)
+        return;
     if(!queries_.empty())
-        queries_.back()->execution().cancel();
+        queries_.back()->cancel();
     auto &q = queries_.emplace_back(engine_.query(query_string));
     frontend_.setQuery(q.get());
 }

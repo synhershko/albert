@@ -5,6 +5,8 @@
 #include "queryexecution.h"
 #include <QCoroAsyncGenerator>
 #include <QCoroTask>
+#include <QSignalBlocker>
+#include <QPointer>
 using namespace Qt::StringLiterals;
 using namespace albert;
 using namespace std;
@@ -13,8 +15,12 @@ class AsyncExecution final : public QueryExecution
 {
     unique_ptr<AsyncItemGenerator> generator;
     optional<AsyncItemGenerator::iterator> iterator;
-    QCoro::Task<> fetch_task;
+    using Batch = optional<vector<shared_ptr<Item>>>;
+    QCoro::Task<Batch> fetch_task;
+    QCoro::Task<> delivery_task;
     bool active;
+    bool failed = false;
+    bool destroying = false;
 
 public:
 
@@ -29,8 +35,12 @@ public:
 
     ~AsyncExecution()
     {
-        // ~fetch_task deletes the suspended coro awaiting the generator
-        // ~generator deletes the suspended generator coro. Unwinding the frame may block.
+        // QCoro::Task destruction does not cancel a suspended task. Its continuation must
+        // finish before the generator and query context it refers to are destroyed.
+        destroying = true;
+        const QSignalBlocker blocker(this);
+        if (!fetch_task.isReady())
+            QCoro::waitFor(fetch_task);
     }
 
     void cancel() override
@@ -43,7 +53,7 @@ public:
     bool isActive() const override { return active; }
 
     bool canFetchMore() const override {
-        return context.isValid()
+        return !failed && context.isValid()
                && (!iterator
                    // https://github.com/qcoro/qcoro/issues/294
                    || *iterator != const_cast<AsyncItemGenerator&>(*generator).end());
@@ -51,20 +61,35 @@ public:
 
     void fetchMore() override
     {
-        if (!active && canFetchMore())
-            fetch_task = fetchMoreTask();
+        if (destroying || active || !canFetchMore())
+            return;
+
+        const QPointer<AsyncExecution> guard(this);
+        emit activeChanged(active = true);
+        if (!guard)
+            return;
+
+        fetch_task = fetchMoreTask();
+        delivery_task = fetch_task.then([guard](Batch batch) {
+            if (!guard || guard->destroying)
+                return;
+            // Deliver only after the producer and its completion stack have unwound.
+            // A UI callback is then free to destroy the query, even during insertion.
+            QMetaObject::invokeMethod(guard.data(), [guard, batch = ::move(batch)]() mutable {
+                if (!guard || guard->destroying)
+                    return;
+                if (!batch)
+                    guard->failed = true;
+                else if (guard->context.isValid())
+                    guard->results.add(::move(*batch));
+                if (guard)
+                    emit guard->activeChanged(guard->active = false);
+            }, Qt::QueuedConnection);
+        });
     }
 
-    QCoro::Task<> fetchMoreTask()
+    QCoro::Task<Batch> fetchMoreTask()
     {
-        struct ScopedActivation {
-            AsyncExecution &exec;
-            ScopedActivation(AsyncExecution &e) : exec(e)
-            { emit exec.activeChanged(exec.active = true); }
-            ~ScopedActivation()
-            { emit exec.activeChanged(exec.active = false); }
-        } scoped_activation(*this);
-
         try {
 
             if (iterator)
@@ -73,7 +98,8 @@ public:
                 iterator = co_await generator->begin();
 
             if (*iterator != generator->end())
-                results.add(::move(**iterator));
+                co_return ::move(**iterator);
+            co_return vector<shared_ptr<Item>>{};
 
         } catch (const exception &e) {
             WARN << u"AsyncGeneratorQueryHandler threw exception:\n"_s << e.what();
@@ -82,6 +108,7 @@ public:
         {
             WARN << u"AsyncGeneratorQueryHandler threw unknown exception."_s;
         }
+        co_return nullopt;
     }
 };
 

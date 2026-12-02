@@ -10,19 +10,18 @@ class Levenshtein
 {
 public:
     /// Fast computation of Levenshtein distance from prefix to string up to a max of max_delta
-    /// @note Requires prefix.size < str.size. No bounds are checked!
     /// @return The error count up to max_delta. If there are more errors, always returns max_delta+1.
     uint computePrefixEditDistanceWithLimit(const QString &prefix, const QString &string, uint k);
     static bool checkPrefixEditDistance_Legacy(const QString &prefix, const QString &str, uint delta);
 
 private:
-    inline uint8_t &cell(uint r, uint c) ;
-    inline const uint8_t &cell(uint r, uint c) const;
+    inline uint &cell(uint r, uint c) ;
+    inline const uint &cell(uint r, uint c) const;
     void expand_matrix_if_necessary(uint rows, uint cols);
     void print_matrix(const QString &prefix, const QString &string) const;
     void print_matrix_view(const QString &prefix, const QString &string, uint rows, uint cols) const;
 
-    std::vector<uint8_t> matrix;
+    std::vector<uint> matrix;
     uint matrix_rows = 0;
     uint matrix_cols = 0;
 

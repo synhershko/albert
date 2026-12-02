@@ -83,8 +83,11 @@ void albert::setClipboardTextAndPaste(const QString &text)
     });
 #elif defined(Q_OS_UNIX)
     QCoreApplication::processEvents(); // ??
-    auto *proc = new QProcess;
-    proc->start("sh" , {"-c", "sleep 0.1 && xdotool key ctrl+v"});
+    auto *proc = new QProcess(qApp);
+    QObject::connect(proc, &QProcess::errorOccurred, proc, [proc](QProcess::ProcessError error){
+        if (error == QProcess::FailedToStart)
+            proc->deleteLater();
+    });
     QObject::connect(proc, &QProcess::finished, proc, [proc](int exitCode, QProcess::ExitStatus exitStatus){
         if (exitStatus != QProcess::ExitStatus::NormalExit || exitCode != EXIT_SUCCESS)
         {
@@ -96,6 +99,7 @@ void albert::setClipboardTextAndPaste(const QString &text)
         }
         proc->deleteLater();
     });
+    proc->start("sh" , {"-c", "sleep 0.1 && xdotool key ctrl+v"});
 #elif defined(Q_OS_WIN)
     qFatal("Paste not implemented on windows.");
 #endif

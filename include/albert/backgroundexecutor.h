@@ -3,6 +3,7 @@
 
 #pragma once
 #include <QFutureWatcher>
+#include <QPointer>
 #include <QtConcurrentRun>
 #include <atomic>
 #include <functional>
@@ -31,7 +32,7 @@ public:
     ///
     /// Return the results of type `T`.  Abort if _abort_ is `true`.
     ///
-    std::function<T(const bool &abort)> parallel;
+    std::function<T(const std::atomic_bool &abort)> parallel;
 
     ///
     /// The finish callback.
@@ -65,7 +66,7 @@ public:
 #else
             && future_watcher_->isRunning())
 #endif
-            future_watcher_->waitForFinished();
+            try { future_watcher_->waitForFinished(); } catch (...) {}
     }
 
     ///
@@ -98,14 +99,21 @@ public:
                 }
                 else
                 {
+                    QPointer<QFutureWatcher<T>> guard(future_watcher_.get());
                     try {
                         finish();  // may throw
                     } catch (...) {}
-                    future_watcher_.reset();
+                    // The callback may destroy the owner of this executor.
+                    if (guard)
+                    {
+                        future_watcher_.reset();
+                        if (rerun_)
+                            run();
+                    }
                 }
             });
 
-            future_watcher_->setFuture(QtConcurrent::run([this]{ return parallel(stop_); }));
+            future_watcher_->setFuture(QtConcurrent::run([this, task = parallel]{ return task(stop_); }));
 
         }
     }

@@ -258,6 +258,7 @@ void OAuth2::Private::requestAccessToken(const QString & code)
     }
 
     QNetworkReply *reply = network().post(request, params.toString(QUrl::FullyEncoded).toUtf8());
+    reply->setParent(q);
 
     QObject::connect(reply, &QNetworkReply::finished, q, [this, reply] {
         handleAccessTokenResponse(reply);
@@ -483,6 +484,7 @@ void OAuth2::Private::refreshAccessToken()
     }
 
     QNetworkReply *reply = network().post(request, params.toString(QUrl::FullyEncoded).toUtf8());
+    reply->setParent(q);
     QObject::connect(reply, &QNetworkReply::finished, q, [this, reply] {
         // If valid and authorized, the authorization server issues an access
         // token as described in Section 5.1.  If the request failed

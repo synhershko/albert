@@ -23,7 +23,8 @@ class Download::Private
 public:
     const QUrl url;
     const QString path;
-    QNetworkReply *reply;
+    QNetworkReply *reply = nullptr;
+    bool active = false;
     QString error;
     mutex instance_mutex;
 };
@@ -43,7 +44,7 @@ const QString &Download::path() { return d->path; }  // threadsafe, const.
 bool Download::isActive()
 {
     lock_guard<mutex> lock(d->instance_mutex);
-    return d->reply;
+    return d->active;
 }
 
 const QString &Download::error()
@@ -54,13 +55,18 @@ const QString &Download::error()
 
 void Download::start()
 {
-    if (d->reply)
     {
-        WARN << "Download already in progress:" << d->url.toString();
-        return;
+        lock_guard lock(d->instance_mutex);
+        if (d->active)
+        {
+            WARN << "Download already in progress:" << d->url.toString();
+            return;
+        }
+        d->active = true;
+        d->error.clear();
     }
 
-    QMetaObject::invokeMethod(qApp, [this] // Invoke on the main thread
+    QMetaObject::invokeMethod(this, [this] // Bound to the download's lifetime and thread
     {
         DEBG << "Start download from" << d->url.toString();
 
@@ -83,19 +89,19 @@ void Download::start()
                          !dir.mkpath("."))
                     d->error = "Cannot create parent directory.";
 
-                if (QSaveFile file(d->path); file.open(QIODevice::WriteOnly))
+                if (d->error.isEmpty())
                 {
-                    file.write(d->reply->readAll());
-                    if (auto success = file.commit(); !success)
+                    QSaveFile file(d->path);
+                    if (!file.open(QIODevice::WriteOnly))
+                        d->error = file.errorString();
+                    else
                     {
-                        if (d->error = file.errorString(); d->error.isEmpty())
-                            d->error = "Failed to write file. Error unknown.";
+                        const auto data = d->reply->readAll();
+                        if (file.write(data) != data.size() || !file.commit())
+                            d->error = file.errorString().isEmpty()
+                                           ? QStringLiteral("Failed to write file.")
+                                           : file.errorString();
                     }
-                }
-                else
-                {
-                    if (d->error = file.errorString(); d->error.isEmpty())
-                        d->error = "Failed to open file. Error unknown.";
                 }
             }
             else
@@ -111,6 +117,7 @@ void Download::start()
 
             d->reply->deleteLater();
             d->reply = nullptr;
+            d->active = false;
 
             d->instance_mutex.unlock();
 

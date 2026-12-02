@@ -50,6 +50,26 @@ private slots:
     void index_underscore();
 
     void input_history();
+    void input_history_shrink();
+    void download_lifetime();
+    void download_restart();
+    void generator_failure();
+    void async_generator_failure();
+    void async_generator_destruction();
+    void background_cancellation();
+    void background_callback_destruction();
+    void activation_lifetime();
+    void levenshtein_large_threshold();
+    void dynamic_item_observer_lifetime();
+    void dynamic_item_duplicate_observers();
+    void rate_limiter_callback_destruction();
+    void rate_limiter_reentrant_acquisition();
+    void async_results_callback_destruction();
+    void preview_item_lifetime();
+    void rate_limiter_coroutine_cooldown();
+    void session_destruction_reentrant_input();
+    void async_activation_callback_destruction();
+    void results_mutation_callback_destruction();
 
     // void benchmark_comparison_vanilla_vs_fast_levenshtein();
 

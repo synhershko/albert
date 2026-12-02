@@ -26,6 +26,7 @@ private:
     QueryEngine &engine_;
     albert::detail::Frontend &frontend_;
     std::vector<std::unique_ptr<albert::detail::Query>> queries_;
+    bool stopping_ = false;
 
 };
 
