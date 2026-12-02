@@ -1,7 +1,13 @@
 #include "commandsafety.h"
 #include "plugin.h"
 #include <QApplication>
+#include <QCoreApplication>
+#include <QUrl>
+#include <QCheckBox>
 #include <QClipboard>
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -13,11 +19,14 @@
 #include <QNetworkReply>
 #include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QTimer>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 #include <albert/icon.h>
 #include <albert/logging.h>
 #include <albert/standarditem.h>
+#include <albert/systemutil.h>
 ALBERT_LOGGING_CATEGORY("ollama")
 using namespace Qt::StringLiterals;
 using namespace albert;
@@ -29,7 +38,9 @@ namespace
 const auto key_host = u"host"_s;
 const auto key_model = u"model"_s;
 const auto def_host = u"http://localhost:11434"_s;
-const auto def_model = u"qwen3"_s;
+const auto key_autostart = u"auto_start"_s;
+const auto def_model = QString();  // empty = auto-detect
+QString tr_starting() { return QCoreApplication::translate("Ollama", "Starting Ollama…"); }
 
 const auto system_prompt = QStringLiteral(
     "You are a concise assistant inside a desktop launcher on Linux. "
@@ -52,6 +63,83 @@ QJsonObject responseSchema()
     };
 }
 
+
+bool isLocal(const QString &host)
+{
+    const auto h = QUrl(host).host();
+    return h == u"localhost"_s || h == u"127.0.0.1"_s || h == u"::1"_s || h == u"[::1]"_s;
+}
+
+QNetworkRequest jsonRequest(const QString &url)
+{
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
+    req.setTransferTimeout(120'000);
+    return req;
+}
+
+/// Fetches installed model names. cb(reachable, models)
+void fetchModels(QNetworkAccessManager *nam, const QString &host, QObject *ctx,
+                 function<void(bool, const QStringList &)> cb)
+{
+    auto *r = nam->get(jsonRequest(host + u"/api/tags"_s));
+    QObject::connect(r, &QNetworkReply::finished, ctx, [r, cb = std::move(cb)] {
+        r->deleteLater();
+        if (r->error() != QNetworkReply::NoError && r->error() < 200)  // transport-level error
+            return cb(false, {});
+        QStringList names;
+        for (const auto &m : QJsonDocument::fromJson(r->readAll()).object()[u"models"_s].toArray())
+            names << m.toObject()[u"name"_s].toString();
+        cb(true, names);
+    });
+}
+
+/// Picks the configured model if installed, else the best qwen3, else the first one.
+QString pickModel(const QStringList &installed, const QString &preferred = {})
+{
+    if (installed.isEmpty())
+        return {};
+    if (!preferred.isEmpty() && installed.contains(preferred))
+        return preferred;
+    for (const auto &n : installed)
+        if (n.startsWith(u"qwen3"_s))
+            return n;
+    return installed.first();
+}
+
+/// Makes sure the server answers; starts `ollama serve` once if allowed. cb(ok)
+void ensureServer(QNetworkAccessManager *nam, const Plugin &plugin, QObject *ctx,
+                  function<void(const QString &)> status, function<void(bool)> cb)
+{
+    auto *r = nam->get(jsonRequest(plugin.host() + u"/api/version"_s));
+    QObject::connect(r, &QNetworkReply::finished, ctx,
+                     [=, &plugin, status = std::move(status), cb = std::move(cb)]() mutable {
+        r->deleteLater();
+        if (r->error() == QNetworkReply::NoError)
+            return cb(true);
+
+        if (r->error() != QNetworkReply::ConnectionRefusedError
+            || !plugin.autoStart() || !isLocal(plugin.host()) || !plugin.startServer())
+            return cb(false);
+
+        status(tr_starting());
+        auto poll = make_shared<function<void(int)>>();
+        *poll = [=, &plugin](int tries_left) {
+            auto *p = nam->get(jsonRequest(plugin.host() + u"/api/version"_s));
+            QObject::connect(p, &QNetworkReply::finished, ctx, [=] {
+                p->deleteLater();
+                if (p->error() == QNetworkReply::NoError)
+                    cb(true);
+                else if (tries_left <= 0)
+                    cb(false);
+                else
+                    QTimer::singleShot(500, ctx, [=] { (*poll)(tries_left - 1); });
+            });
+        };
+        (*poll)(30);
+    });
+}
+
 ///
 /// Inline preview: sends the prompt, shows the answer and an optional vetted command.
 ///
@@ -66,7 +154,7 @@ public:
         text_ = new QTextBrowser;
         text_->setFrameShape(QFrame::NoFrame);
         text_->setOpenExternalLinks(true);
-        text_->setPlainText(tr("Asking %1…").arg(plugin.model()));
+        text_->setPlainText(tr("Asking Ollama…"));
         l->addWidget(text_, 1);
 
         command_label_ = new QLabel;
@@ -90,8 +178,31 @@ public:
 private:
     void send(const QString &prompt)
     {
+        ensureServer(nam_, plugin_, this, [this](const QString &t) { text_->setPlainText(t); },
+                     [this, prompt](bool ok) {
+            if (!ok)
+                return text_->setPlainText(
+                    tr("Ollama is not reachable at %1.\nStart it with `ollama serve` or check the "
+                       "server in the plugin settings.").arg(plugin_.host()));
+
+            fetchModels(nam_, plugin_.host(), this, [this, prompt](bool, const QStringList &installed) {
+                const auto model = pickModel(installed, plugin_.model());
+                if (installed.isEmpty() || (!plugin_.model().isEmpty() && model != plugin_.model()))
+                    return text_->setPlainText(
+                        installed.isEmpty()
+                            ? tr("No models installed. Run `ollama pull qwen3`.")
+                            : tr("Model '%1' is not installed. Installed: %2")
+                                  .arg(plugin_.model(), installed.join(u", "_s)));
+                chat(prompt, model);
+            });
+        });
+    }
+
+    void chat(const QString &prompt, const QString &model)
+    {
+        text_->setPlainText(tr("Asking %1…").arg(model));
         QJsonObject body{
-            {u"model"_s, plugin_.model()},
+            {u"model"_s, model},
             {u"stream"_s, false},
             {u"think"_s, false},  // qwen3: skip the thinking phase, we want a fast answer
             {u"format"_s, responseSchema()},
@@ -101,9 +212,7 @@ private:
                                     QJsonObject{{u"role"_s, u"user"_s}, {u"content"_s, prompt}}}},
         };
 
-        QNetworkRequest req(QUrl(plugin_.host() + u"/api/chat"_s));
-        req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
-        req.setTransferTimeout(120'000);
+        const auto req = jsonRequest(plugin_.host() + u"/api/chat"_s);
 
         auto *reply = nam_->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
         connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -168,9 +277,38 @@ Plugin::Plugin() = default;
 Plugin::~Plugin() = default;
 
 QString Plugin::host() const
-{ return settings()->value(key_host, def_host).toString().remove(QRegularExpression(u"/+$"_s)); }
+{
+    QString h = settings()->value(key_host).toString().trimmed();
+    if (h.isEmpty())
+        h = qEnvironmentVariable("OLLAMA_HOST").trimmed();  // auto-detect: honour Ollama's own env
+    if (h.isEmpty())
+        h = def_host;
+    if (!h.contains(u"://"_s))
+        h.prepend(u"http://"_s);
+    h.replace(u"//0.0.0.0"_s, u"//localhost"_s);
+    if (QUrl(h).port() < 0)
+        h += u":11434"_s;
+    return h.remove(QRegularExpression(u"/+$"_s));
+}
 
 QString Plugin::model() const { return settings()->value(key_model, def_model).toString(); }
+
+bool Plugin::autoStart() const { return settings()->value(key_autostart, true).toBool(); }
+
+bool Plugin::startServer() const
+{
+    QString exe = QStandardPaths::findExecutable(u"ollama"_s);
+    for (const auto &p : {u"/usr/local/bin/ollama"_s, u"/usr/bin/ollama"_s, u"/snap/bin/ollama"_s})
+        if (exe.isEmpty() && QFileInfo::exists(p))
+            exe = p;
+    if (exe.isEmpty())
+    {
+        WARN << "ollama executable not found";
+        return false;
+    }
+    INFO << "Starting" << exe << "serve";
+    return runDetachedProcess({exe, u"serve"_s}) > 0;
+}
 
 bool Plugin::runCommand(const QString &command) const
 {
@@ -188,23 +326,74 @@ QWidget *Plugin::buildConfigWidget()
 {
     auto *w = new QWidget;
     auto *l = new QFormLayout(w);
+    auto *nam = new QNetworkAccessManager(w);
 
-    auto *host = new QLineEdit(this->host());
-    host->setPlaceholderText(def_host);
-    connect(host, &QLineEdit::editingFinished, this,
-            [this, host] { settings()->setValue(key_host, host->text().trimmed()); });
+    auto *host = new QLineEdit(settings()->value(key_host).toString());
+    host->setPlaceholderText(this->host() + tr(" (auto-detected)"));
     l->addRow(tr("Server"), host);
 
-    auto *model = new QLineEdit(this->model());
-    model->setPlaceholderText(def_model);
-    connect(model, &QLineEdit::editingFinished, this,
-            [this, model] { settings()->setValue(key_model, model->text().trimmed()); });
-    l->addRow(tr("Model"), model);
+    auto *model = new QComboBox;
+    model->setEditable(true);
+    model->lineEdit()->setPlaceholderText(tr("Auto (prefers qwen3)"));
+    model->setCurrentText(this->model());
+    auto *refresh = new QPushButton(tr("Refresh"));
+    auto *row = new QHBoxLayout;
+    row->addWidget(model, 1);
+    row->addWidget(refresh);
+    l->addRow(tr("Model"), row);
+
+    auto *status = new QLabel;
+    auto *start = new QPushButton(tr("Start Ollama"));
+    start->hide();
+    auto *srow = new QHBoxLayout;
+    srow->addWidget(status, 1);
+    srow->addWidget(start);
+    l->addRow(tr("Status"), srow);
+
+    auto *autostart = new QCheckBox(tr("Start Ollama automatically when needed"));
+    autostart->setChecked(this->autoStart());
+    l->addRow(autostart);
 
     auto *note = new QLabel(tr("Suggested commands are never run automatically. They are vetted "
                                "against a denylist and run in a visible terminal on request."));
     note->setWordWrap(true);
     l->addRow(note);
+
+    auto do_refresh = [=, this] {
+        status->setText(tr("Checking…"));
+        fetchModels(nam, this->host(), w, [=, this](bool reachable, const QStringList &names) {
+            start->setVisible(!reachable);
+            if (!reachable)
+                return status->setText(tr("Not reachable at %1").arg(this->host()));
+            const auto cur = model->currentText();
+            model->blockSignals(true);
+            model->clear();
+            model->addItems(names);
+            model->setCurrentText(cur);
+            model->blockSignals(false);
+            status->setText(tr("Connected, %n model(s) installed", nullptr, int(names.size())));
+        });
+    };
+
+    connect(host, &QLineEdit::editingFinished, this, [=, this] {
+        settings()->setValue(key_host, host->text().trimmed());
+        do_refresh();
+    });
+    connect(model, &QComboBox::editTextChanged, this, [this](const QString &t) {
+        if (t.trimmed().isEmpty()) settings()->remove(key_model);
+        else settings()->setValue(key_model, t.trimmed());
+    });
+    connect(autostart, &QCheckBox::toggled, this,
+            [this](bool on) { settings()->setValue(key_autostart, on); });
+    connect(refresh, &QPushButton::clicked, w, do_refresh);
+    connect(start, &QPushButton::clicked, w, [=, this] {
+        status->setText(tr("Starting…"));
+        if (!startServer())
+            return status->setText(tr("Could not find the ollama executable"));
+        QTimer::singleShot(2000, w, do_refresh);
+    });
+
+    do_refresh();
     return w;
 }
 
@@ -230,7 +419,7 @@ vector<RankItem> Plugin::rankItems(QueryContext &ctx)
 
     Action ask;
     ask.id = u"ask"_s;
-    ask.text = tr("Ask %1").arg(model());
+    ask.text = tr("Ask Ollama");
     ask.function = [] {};
     ask.hide_on_activation = false;
     ask.preview = [this, prompt] { return makePreview(prompt); };
@@ -245,7 +434,7 @@ vector<RankItem> Plugin::rankItems(QueryContext &ctx)
 
     vector<RankItem> items;
     items.emplace_back(StandardItem::make(u"ollama"_s,
-                                          tr("Ask %1").arg(model()),
+                                          model().isEmpty() ? tr("Ask Ollama") : tr("Ask %1").arg(model()),
                                           prompt,
                                           [] { return Icon::grapheme(u"🦙"_s); },
                                           std::move(actions)),

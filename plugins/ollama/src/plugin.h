@@ -22,7 +22,11 @@ public:
     std::vector<albert::RankItem> rankItems(albert::QueryContext &) override;
 
     QString host() const;
-    QString model() const;
+    QString model() const;  ///< Configured model, empty means auto-detect
+    bool autoStart() const;
+
+    /// Starts `ollama serve` detached. Returns false if the executable was not found.
+    bool startServer() const;
 
     /// Runs a *vetted* command in a visible terminal. Returns false if it was rejected.
     bool runCommand(const QString &command) const;
