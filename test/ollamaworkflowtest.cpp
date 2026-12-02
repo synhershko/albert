@@ -6,6 +6,7 @@
 #include <QPushButton>
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QListView>
 #include <QSettings>
@@ -35,6 +36,7 @@ static void runWorkflow()
     const QString markdown = "**Workflow answer**\n\n- Readable lists\n- `inline code`\n\n```sh\npwd\n```";
     QString scenario;
     int chats = 0;
+    int tool_calls = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         while (auto *socket = server.nextPendingConnection())
         {
@@ -81,6 +83,64 @@ static void runWorkflow()
                                                   .toJson(QJsonDocument::Compact))}}}}).toJson();
                     else if (scenario == "invalid-answer")
                         body = "not JSON";
+                    else if (scenario.startsWith("mcp"))
+                    {
+                        check(!request.contains("format"), "tool requests do not constrain the output schema");
+                        const auto tools = request["tools"].toArray();
+                        check(tools.size() == 1, "MCP tool advertised to Ollama");
+                        const auto name = tools[0].toObject()["function"].toObject()["name"].toString();
+                        check(tools[0].toObject()["function"].toObject()["parameters"].toObject()["type"] == "object",
+                              "MCP input schema is preserved");
+                        const auto messages = request["messages"].toArray();
+                        if (messages.size() == 2 || scenario == "mcp-loop")
+                        {
+                            QJsonObject function{{"name", scenario == "mcp-unknown" ? "unknown" : name},
+                                                 {"arguments", QJsonObject{{"query", "private tool query"}}}};
+                            if (scenario == "mcp-invalid") function.insert("arguments", "string instead of object");
+                            const QJsonObject call{{"function", function}};
+                            body = QJsonDocument(QJsonObject{{"message", QJsonObject{{"role", "assistant"},
+                                {"content", ""}, {"tool_calls", QJsonArray{call, call}}}}}).toJson();
+                        }
+                        else
+                        {
+                            check(messages.size() == 5, "assistant and both tool responses are appended");
+                            check(messages[2].toObject()["tool_calls"].toArray().size() == 2,
+                                  "assistant tool calls are preserved");
+                            for (int i = 3; i < 5; ++i)
+                            {
+                                check(messages[i].toObject()["role"] == "tool", "tool response role");
+                                check(messages[i].toObject()["tool_name"] == name, "tool response name");
+                                check(messages[i].toObject()["content"].toString().contains("private MCP result"),
+                                      "tool content reaches Ollama");
+                            }
+                        }
+                    }
+                }
+                else if (path == "/mcp")
+                {
+                    const auto request = QJsonDocument::fromJson(buffer.mid(end + 4)).object();
+                    const auto method = request["method"].toString();
+                    QJsonObject result;
+                    if (method == "initialize")
+                        result = {{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject{{"tools", QJsonObject{}}}}};
+                    else if (method == "notifications/initialized")
+                        status = "202 Accepted";
+                    else if (method == "tools/list")
+                        result = {{"tools", QJsonArray{QJsonObject{{"name", "search"}, {"description", "Search"},
+                            {"inputSchema", QJsonObject{{"type", "object"}}}}}}};
+                    else if (method == "tools/call")
+                    {
+                        ++tool_calls;
+                        check(request["params"].toObject()["name"] == "search", "namespaced tool routes to original MCP name");
+                        check(request["params"].toObject()["arguments"].toObject()["query"] == "private tool query",
+                              "JSON argument object forwarded unchanged");
+                        result = {{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "private MCP result"}}}}};
+                        if (scenario == "mcp-tool-error") result.insert("isError", true);
+                    }
+                    else
+                        check(false, "unexpected MCP request");
+                    if (status != "202 Accepted")
+                        body = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", request["id"]}, {"result", result}}).toJson();
                 }
                 else
                     check(false, "unexpected HTTP request");
@@ -102,9 +162,16 @@ static void runWorkflow()
     auto *actions = window->findChild<QListView *>("actionList");
     check(input && results && actions, "launcher controls exist");
 
-    for (const auto &mode : {"return", "keypad", "mouse", "action", "markdown", "chat-error", "invalid-answer", "models-error"})
+    for (const auto &mode : {"return", "keypad", "mouse", "action", "markdown", "chat-error", "invalid-answer", "models-error",
+                             "mcp", "mcp-tool-error", "mcp-invalid", "mcp-unknown", "mcp-loop"})
     {
         scenario = mode;
+        QSettings config(qEnvironmentVariable("XDG_CONFIG_HOME") + "/albert/config", QSettings::IniFormat);
+        config.setValue("ollama/mcp_servers", scenario.startsWith("mcp")
+            ? QString::fromUtf8(QJsonDocument(QJsonObject{{"mcpServers", QJsonObject{{"fixture", QJsonObject{
+                {"url", QString("http://127.0.0.1:%1/mcp").arg(server.serverPort())}}}}}}).toJson())
+            : QString());
+        config.sync();
         albert::app().show("ai private workflow prompt " + scenario);
         check(QTest::qWaitFor([&] {
             return results->isVisible() && results->isEnabled() && results->currentIndex().isValid()
@@ -112,6 +179,7 @@ static void runWorkflow()
         }),
               "query has a selected result");
         const auto chats_before = chats;
+        const auto tools_before = tool_calls;
         if (scenario == "mouse")
             QTest::mouseClick(results->viewport(), Qt::LeftButton, Qt::NoModifier,
                               results->visualRect(results->currentIndex()).center());
@@ -127,6 +195,9 @@ static void runWorkflow()
         const QString expected = scenario == "chat-error" ? "Ollama request failed:"
                                : scenario == "invalid-answer" ? "Ollama returned an invalid or empty answer."
                                : scenario == "models-error" ? "Could not fetch models"
+                               : scenario == "mcp-loop" ? "Stopped: Ollama exceeded"
+                               : scenario == "mcp-invalid" ? "Ollama returned an invalid MCP tool call"
+                               : scenario == "mcp-unknown" ? "MCP tool failed:"
                                : "Workflow answer";
         const auto displayed = QTest::qWaitFor([&] {
             for (auto *browser : window->findChildren<QTextBrowser *>())
@@ -152,7 +223,11 @@ static void runWorkflow()
             QTest::mouseClick(copy, Qt::LeftButton);
             check(QApplication::clipboard()->text() == markdown, "copy preserves the original answer");
         }
-        check(chats == chats_before + (scenario == "models-error" ? 0 : 1), "exactly one chat per activation");
+        const int expected_chats = scenario == "models-error" ? 0 : scenario == "mcp-loop" ? 17
+                                 : scenario == "mcp" || scenario == "mcp-tool-error" ? 2 : 1;
+        check(chats == chats_before + expected_chats, "expected chat rounds per activation");
+        const int expected_tools = scenario == "mcp-loop" ? 32 : scenario == "mcp" || scenario == "mcp-tool-error" ? 2 : 0;
+        check(tool_calls == tools_before + expected_tools, "expected MCP calls per activation");
         QTest::keyClick(input, Qt::Key_Escape);
         QTest::qWait(50);
     }
@@ -163,7 +238,8 @@ static void runWorkflow()
     check(contents.contains("Sending Ollama chat request") && contents.contains("Ollama answer received")
           && contents.contains("Ollama request failed") && contents.contains("Failed to fetch Ollama models"),
           "request diagnostics persisted");
-    check(!contents.contains("private workflow prompt") && !contents.contains("Workflow answer"),
+    check(!contents.contains("private workflow prompt") && !contents.contains("Workflow answer")
+          && !contents.contains("private tool query") && !contents.contains("private MCP result"),
           "request diagnostics omit prompts and answers");
     qInfo("Ollama workflow checks passed");
     albert::App::quit();

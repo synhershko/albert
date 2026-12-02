@@ -24,6 +24,7 @@ public:
     QString host() const;
     QString model() const;  ///< Configured model, empty means auto-detect
     bool autoStart() const;
+    QString mcpConfig() const;
 
     /// Starts `ollama serve` detached. Returns false if the executable was not found.
     bool startServer() const;
