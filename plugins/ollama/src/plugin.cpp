@@ -1,3 +1,4 @@
+#include "answerview.h"
 #include "commandsafety.h"
 #include "plugin.h"
 #include <QApplication>
@@ -46,7 +47,8 @@ QString tr_starting() { return QCoreApplication::translate("Ollama", "Starting O
 const auto system_prompt = QStringLiteral(
     "You are a concise assistant inside a desktop launcher on Linux. "
     "Reply ONLY with JSON of the form {\"answer\": string, \"command\": string}. "
-    "'answer' is a short plain-text answer, no markdown headings. "
+    "'answer' is a concise, readable Markdown answer. Use paragraphs, lists, bold text and "
+    "fenced code blocks when useful; use short headings only for longer answers. "
     "'command' is a single-line POSIX shell command ONLY if running a command is clearly the best "
     "way to fulfil the request; otherwise it is an empty string. "
     "A command must be safe: read-only or trivially reversible, never use sudo, never delete, "
@@ -159,32 +161,16 @@ void ensureServer(QNetworkAccessManager *nam, const Plugin &plugin, QObject *ctx
 ///
 /// Inline preview: sends the prompt, shows the answer and an optional vetted command.
 ///
-class AnswerWidget : public QWidget
+class AnswerWidget : public AnswerView
 {
 public:
     AnswerWidget(Plugin &plugin, const QString &prompt,
                  function<void(const QString&, const QString&)> on_result)
         : plugin_(plugin), on_result_(std::move(on_result))
     {
-        auto *l = new QVBoxLayout(this);
-        text_ = new QTextBrowser;
-        text_->setFrameShape(QFrame::NoFrame);
-        text_->setOpenExternalLinks(true);
-        text_->setPlainText(tr("Asking Ollama…"));
-        l->addWidget(text_, 1);
-
-        command_label_ = new QLabel;
-        command_label_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        command_label_->setWordWrap(true);
-        command_label_->hide();
-        l->addWidget(command_label_);
-
-        run_button_ = new QPushButton(tr("Run in terminal"));
-        run_button_->hide();
-        l->addWidget(run_button_, 0, Qt::AlignLeft);
-        connect(run_button_, &QPushButton::clicked, this, [this] {
-            if (!plugin_.runCommand(command_))
-                command_label_->setText(tr("Blocked: command failed the safety check."));
+        connect(this, &AnswerView::runCommandRequested, this, [this](const QString &command) {
+            if (!plugin_.runCommand(command))
+                setStatus(tr("Blocked: command failed the safety check."), true);
         });
 
         nam_ = new QNetworkAccessManager(this);  // replies are children → aborted with widget
@@ -195,27 +181,27 @@ private:
     void send(const QString &prompt)
     {
         INFO << "Opening Ollama answer preview; server:" << plugin_.host();
-        ensureServer(nam_, plugin_, this, [this](const QString &t) { text_->setPlainText(t); },
+        ensureServer(nam_, plugin_, this, [this](const QString &t) { setStatus(t); },
                      [this, prompt](bool ok) {
             if (!ok)
-                return text_->setPlainText(
+                return setStatus(
                     tr("Ollama is not reachable at %1.\nStart it with `ollama serve` or check the "
-                       "server in the plugin settings.").arg(plugin_.host()));
+                       "server in the plugin settings.").arg(plugin_.host()), true);
 
             fetchModels(nam_, plugin_.host(), this, [this, prompt](bool reachable, const QStringList &installed) {
                 if (!reachable)
-                    return text_->setPlainText(tr("Could not fetch models from %1. Check the server and logs.")
-                                                  .arg(plugin_.host()));
+                    return setStatus(tr("Could not fetch models from %1. Check the server and logs.")
+                                                  .arg(plugin_.host()), true);
                 const auto model = pickModel(installed, plugin_.model());
                 if (installed.isEmpty() || (!plugin_.model().isEmpty() && model != plugin_.model()))
                 {
                     WARN << "Ollama model unavailable; configured:" << plugin_.model()
                          << "installed:" << installed;
-                    return text_->setPlainText(
+                    return setStatus(
                         installed.isEmpty()
                             ? tr("No models installed. Run `ollama pull qwen3`.")
                             : tr("Model '%1' is not installed. Installed: %2")
-                                  .arg(plugin_.model(), installed.join(u", "_s)));
+                                  .arg(plugin_.model(), installed.join(u", "_s)), true);
                 }
                 chat(prompt, model);
             });
@@ -224,14 +210,15 @@ private:
 
     void chat(const QString &prompt, const QString &model)
     {
-        text_->setPlainText(tr("Asking %1…").arg(model));
+        setModel(model);
+        setStatus(tr("Asking %1…").arg(model));
         QJsonObject body{
             {u"model"_s, model},
             {u"stream"_s, false},
             {u"think"_s, false},  // qwen3: skip the thinking phase, we want a fast answer
-            {u"format"_s, responseSchema()},
             {u"keep_alive"_s, u"10m"_s},
             {u"options"_s, QJsonObject{{u"temperature"_s, 0.2}}},
+            {u"format"_s, responseSchema()},
             {u"messages"_s, QJsonArray{QJsonObject{{u"role"_s, u"system"_s}, {u"content"_s, system_prompt}},
                                     QJsonObject{{u"role"_s, u"user"_s}, {u"content"_s, prompt}}}},
         };
@@ -248,9 +235,9 @@ private:
             {
                 WARN << "Ollama request failed after" << elapsed.elapsed() << "ms:"
                      << reply->errorString();
-                text_->setPlainText(tr("Ollama request failed: %1\n%2")
+                setStatus(tr("Ollama request failed: %1\n%2")
                                         .arg(reply->errorString(),
-                                             QString::fromUtf8(reply->readAll()).left(300)));
+                                             QString::fromUtf8(reply->readAll()).left(300)), true);
                 return;
             }
             QJsonParseError error;
@@ -260,7 +247,7 @@ private:
                 || msg[u"content"_s].toString().trimmed().isEmpty())
             {
                 WARN << "Ollama returned an invalid or empty answer after" << elapsed.elapsed() << "ms";
-                text_->setPlainText(tr("Ollama returned an invalid or empty answer. Check the server and logs."));
+                setStatus(tr("Ollama returned an invalid or empty answer. Check the server and logs."), true);
                 return;
             }
             INFO << "Ollama answer received after" << elapsed.elapsed() << "ms";
@@ -268,7 +255,7 @@ private:
                                     msg[u"content"_s].toString().toUtf8()).object();
             if (result.isEmpty())
             {
-                text_->setPlainText(msg[u"content"_s].toString());  // model ignored the schema
+                show(msg[u"content"_s].toString(), {});  // model ignored the schema
                 return;
             }
             show(result[u"answer"_s].toString().trimmed(),
@@ -278,35 +265,17 @@ private:
 
     void show(const QString &answer, QString command)
     {
-        text_->setPlainText(answer);
-
-        if (!command.isEmpty())
-        {
-            if (const auto reason = checkCommandSafety(command); !reason.isEmpty())
-            {
-                command_label_->setText(tr("Suggested command withheld (%1):\n%2")
-                                            .arg(reason, command));
-                command_label_->show();
-                command.clear();
-            }
-            else
-            {
-                command_ = command;
-                command_label_->setText(u"<tt>$ %1</tt>"_s.arg(command.toHtmlEscaped()));
-                command_label_->show();
-                run_button_->show();
-            }
-        }
+        const auto reason = command.isEmpty() ? QString() : checkCommandSafety(command);
+        setAnswer(answer, command, reason);
+        if (!reason.isEmpty())
+            command.clear();
         on_result_(answer, command);
     }
 
     Plugin &plugin_;
     function<void(const QString&, const QString&)> on_result_;
     QNetworkAccessManager *nam_;
-    QTextBrowser *text_;
-    QLabel *command_label_;
-    QPushButton *run_button_;
-    QString command_;
+
 };
 
 }  // namespace

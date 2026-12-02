@@ -459,6 +459,9 @@ int ALBERT_EXPORT run(int argc, char **argv)
     QApplication::setWindowIcon(QIcon::fromTheme("albert"));
     QApplication::setQuitOnLastWindowClosed(false);
 
+    if (const auto path = initializeLogFile(); !path.isEmpty())
+        INFO << "Writing logs to" << path;
+
     Application::Config config;
     {
         auto opt_p = QCommandLineOption(

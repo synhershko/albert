@@ -11,3 +11,14 @@ Albert is a plugin-based, desktop-agnostic C++/Qt keyboard launcher.
 Visit the [*website*](https://albertlauncher.github.io/) for more information.
 
 Enjoy using Albert! If you find it helpful, feel free to [tip me](https://albertlauncher.github.io/donation/).
+
+## Debugging
+
+Albert writes timestamped logs to `~/.cache/albert/albert.log` on Linux
+(`$XDG_CACHE_HOME/albert/albert.log` when set), as well as the console. The startup
+message reports the exact path. Logs are flushed after each message and rotated
+at 5 MiB, keeping the previous log as `albert.log.1`.
+
+Use `tail -f ~/.cache/albert/albert.log` while reproducing a problem. Ollama logs
+include connection failures, the selected model, and request completion or errors.
+Ollama prompts and answers are not included in these request diagnostics.

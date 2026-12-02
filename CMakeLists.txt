@@ -665,6 +665,22 @@ if (BUILD_TESTS)
     )
     add_test(NAME ${TARGET_TST} COMMAND ${TARGET_TST})
 
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(messagehandler_test test/messagehandlertest.cpp src/app/messagehandler.cpp)
+        target_include_directories(messagehandler_test PRIVATE src/app)
+        target_link_libraries(messagehandler_test PRIVATE Qt6::Core Qt6::Test)
+        set_target_properties(messagehandler_test PROPERTIES AUTOMOC ON)
+        add_test(NAME messagehandler_test COMMAND messagehandler_test)
+
+        if (TARGET ollama AND TARGET widgetsboxmodel)
+            add_executable(ollama_workflow_test test/ollamaworkflowtest.cpp)
+            target_link_libraries(ollama_workflow_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets Qt6::Network)
+            add_dependencies(ollama_workflow_test ollama widgetsboxmodel applications)
+            add_test(NAME ollama_workflow_test COMMAND ollama_workflow_test -p $<TARGET_FILE_DIR:ollama>)
+            set_tests_properties(ollama_workflow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+        endif()
+    endif()
+
 endif()
 
 
