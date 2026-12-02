@@ -12,10 +12,11 @@ using namespace std;
 
 QtPluginProvider::QtPluginProvider(QStringList paths)
 {
+    const QDir executable_dir(QCoreApplication::applicationDirPath());
 #if defined(Q_OS_MACOS)
-    paths << "../../../../lib";  // ./bin/albert.app/Contents/MacOS/
+    paths << executable_dir.absoluteFilePath("../../../../lib");  // ./bin/albert.app/Contents/MacOS/
 #elif defined(Q_OS_UNIX)
-    paths << "../lib";
+    paths << executable_dir.absoluteFilePath("../lib");
 #endif
 
     QStringList install_paths;
