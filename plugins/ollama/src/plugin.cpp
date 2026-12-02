@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QFileInfo>
+#include <QElapsedTimer>
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -85,10 +86,20 @@ void fetchModels(QNetworkAccessManager *nam, const QString &host, QObject *ctx,
     auto *r = nam->get(jsonRequest(host + u"/api/tags"_s));
     QObject::connect(r, &QNetworkReply::finished, ctx, [r, cb = std::move(cb)] {
         r->deleteLater();
-        if (r->error() != QNetworkReply::NoError && r->error() < 200)  // transport-level error
+        if (r->error() != QNetworkReply::NoError)
+        {
+            WARN << "Failed to fetch Ollama models:" << r->errorString();
             return cb(false, {});
+        }
+        QJsonParseError error;
+        const auto response = QJsonDocument::fromJson(r->readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !response.object()[u"models"_s].isArray())
+        {
+            WARN << "Invalid Ollama model list:" << error.errorString();
+            return cb(false, {});
+        }
         QStringList names;
-        for (const auto &m : QJsonDocument::fromJson(r->readAll()).object()[u"models"_s].toArray())
+        for (const auto &m : response.object()[u"models"_s].toArray())
             names << m.toObject()[u"name"_s].toString();
         cb(true, names);
     });
@@ -118,6 +129,8 @@ void ensureServer(QNetworkAccessManager *nam, const Plugin &plugin, QObject *ctx
         if (r->error() == QNetworkReply::NoError)
             return cb(true);
 
+        WARN << "Ollama connection failed at" << plugin.host() << ':' << r->errorString();
+
         if (r->error() != QNetworkReply::ConnectionRefusedError
             || !plugin.autoStart() || !isLocal(plugin.host()) || !plugin.startServer())
             return cb(false);
@@ -131,7 +144,10 @@ void ensureServer(QNetworkAccessManager *nam, const Plugin &plugin, QObject *ctx
                 if (p->error() == QNetworkReply::NoError)
                     cb(true);
                 else if (tries_left <= 0)
+                {
+                    WARN << "Ollama did not become ready:" << p->errorString();
                     cb(false);
+                }
                 else
                     QTimer::singleShot(500, ctx, [=] { (*poll)(tries_left - 1); });
             });
@@ -178,6 +194,7 @@ public:
 private:
     void send(const QString &prompt)
     {
+        INFO << "Opening Ollama answer preview; server:" << plugin_.host();
         ensureServer(nam_, plugin_, this, [this](const QString &t) { text_->setPlainText(t); },
                      [this, prompt](bool ok) {
             if (!ok)
@@ -185,14 +202,21 @@ private:
                     tr("Ollama is not reachable at %1.\nStart it with `ollama serve` or check the "
                        "server in the plugin settings.").arg(plugin_.host()));
 
-            fetchModels(nam_, plugin_.host(), this, [this, prompt](bool, const QStringList &installed) {
+            fetchModels(nam_, plugin_.host(), this, [this, prompt](bool reachable, const QStringList &installed) {
+                if (!reachable)
+                    return text_->setPlainText(tr("Could not fetch models from %1. Check the server and logs.")
+                                                  .arg(plugin_.host()));
                 const auto model = pickModel(installed, plugin_.model());
                 if (installed.isEmpty() || (!plugin_.model().isEmpty() && model != plugin_.model()))
+                {
+                    WARN << "Ollama model unavailable; configured:" << plugin_.model()
+                         << "installed:" << installed;
                     return text_->setPlainText(
                         installed.isEmpty()
                             ? tr("No models installed. Run `ollama pull qwen3`.")
                             : tr("Model '%1' is not installed. Installed: %2")
                                   .arg(plugin_.model(), installed.join(u", "_s)));
+                }
                 chat(prompt, model);
             });
         });
@@ -214,18 +238,32 @@ private:
 
         const auto req = jsonRequest(plugin_.host() + u"/api/chat"_s);
 
+        INFO << "Sending Ollama chat request; model:" << model;
+        QElapsedTimer elapsed;
+        elapsed.start();
         auto *reply = nam_->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, elapsed] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError)
             {
+                WARN << "Ollama request failed after" << elapsed.elapsed() << "ms:"
+                     << reply->errorString();
                 text_->setPlainText(tr("Ollama request failed: %1\n%2")
                                         .arg(reply->errorString(),
                                              QString::fromUtf8(reply->readAll()).left(300)));
                 return;
             }
-            const auto msg = QJsonDocument::fromJson(reply->readAll())
-                                 .object()[u"message"_s].toObject();
+            QJsonParseError error;
+            const auto response = QJsonDocument::fromJson(reply->readAll(), &error);
+            const auto msg = response.object()[u"message"_s].toObject();
+            if (error.error != QJsonParseError::NoError
+                || msg[u"content"_s].toString().trimmed().isEmpty())
+            {
+                WARN << "Ollama returned an invalid or empty answer after" << elapsed.elapsed() << "ms";
+                text_->setPlainText(tr("Ollama returned an invalid or empty answer. Check the server and logs."));
+                return;
+            }
+            INFO << "Ollama answer received after" << elapsed.elapsed() << "ms";
             const auto result = QJsonDocument::fromJson(
                                     msg[u"content"_s].toString().toUtf8()).object();
             if (result.isEmpty())
@@ -436,7 +474,7 @@ vector<RankItem> Plugin::rankItems(QueryContext &ctx)
     items.emplace_back(StandardItem::make(u"ollama"_s,
                                           model().isEmpty() ? tr("Ask Ollama") : tr("Ask %1").arg(model()),
                                           prompt,
-                                          [] { return Icon::grapheme(u"🦙"_s); },
+                                          [] { return Icon::image(u":ollama"_s); },
                                           std::move(actions)),
                        1.0);
     return items;

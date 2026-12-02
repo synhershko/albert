@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4b5563"/><stop offset="1" stop-color="#1f2937"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="13" fill="url(#g)"/>
+  <!-- ears -->
+  <path d="M19 10c3-1 6 2 6.500 9l-7 2c-1.500-5-1.500-9 .500-11zM45 10c-3-1-6 2-6.500 9l7 2c1.500-5 1.500-9-.500-11z" fill="#f3f4f6"/>
+  <!-- head -->
+  <ellipse cx="32" cy="35" rx="17" ry="19" fill="#f9fafb"/>
+  <!-- eyes -->
+  <circle cx="25.500" cy="31" r="2.200" fill="#111827"/>
+  <circle cx="38.500" cy="31" r="2.200" fill="#111827"/>
+  <!-- snout -->
+  <ellipse cx="32" cy="42" rx="8" ry="6" fill="#e5e7eb"/>
+  <ellipse cx="32" cy="39.500" rx="2.800" ry="2" fill="#111827"/>
+  <path d="M32 41.500v2.500m-3 .500c1.500 1.500 4.500 1.500 6 0" fill="none" stroke="#111827" stroke-width="1.300" stroke-linecap="round"/>
+</svg>

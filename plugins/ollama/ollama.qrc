@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="ollama">resources/ollama.svg</file>
+    </qresource>
+</RCC>
