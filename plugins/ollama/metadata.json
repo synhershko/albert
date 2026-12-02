@@ -1,0 +1,9 @@
+{
+    "authors": ["@synhershko"],
+    "description": "Ask a local Ollama model and optionally run a vetted suggested shell command",
+    "license": "MIT",
+    "maintainers": ["@synhershko"],
+    "name": "Ollama",
+    "plugin_dependencies": ["applications"],
+    "url": "https://github.com/albertlauncher/albert"
+}

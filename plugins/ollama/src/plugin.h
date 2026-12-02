@@ -1,0 +1,38 @@
+#pragma once
+#include <QString>
+#include <albert/extensionplugin.h>
+#include <albert/globalqueryhandler.h>
+#include <albert/plugindependency.h>
+#include <albert/plugin/applications.h>
+#include <memory>
+class QNetworkAccessManager;
+
+class Plugin : public albert::ExtensionPlugin,
+               public albert::GlobalQueryHandler
+{
+    ALBERT_PLUGIN
+
+public:
+    Plugin();
+    ~Plugin();
+
+    QWidget *buildConfigWidget() override;
+    QString synopsis(const QString &) const override;
+    QString defaultTrigger() const override;
+    std::vector<albert::RankItem> rankItems(albert::QueryContext &) override;
+
+    QString host() const;
+    QString model() const;
+
+    /// Runs a *vetted* command in a visible terminal. Returns false if it was rejected.
+    bool runCommand(const QString &command) const;
+
+private:
+    QWidget *makePreview(const QString &prompt);
+
+    // Remembered from the last answer, for the secondary item actions
+    QString last_answer_;
+    QString last_command_;
+
+    albert::StrongDependency<applications::Plugin> apps_{QStringLiteral("applications")};
+};
