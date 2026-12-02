@@ -10,6 +10,7 @@
 static const bool  DEF_SHOWTRAY = true;
 static const char* CFG_SHOWTRAY = "showTray";
 using namespace albert;
+using namespace Qt::StringLiterals;
 using namespace std;
 
 SystemTrayIcon::SystemTrayIcon(QSettings &s, detail::Frontend &f) : frontend(f)
@@ -57,7 +58,8 @@ void SystemTrayIcon::setEnabled(bool enable)
 
         // icon
 
-        auto icon = QIcon::fromTheme("albert-tray");
+        auto icon = QIcon::fromTheme(u"albert-tray"_s,
+                                    QIcon(u":/icons/fallback/scalable/albert-tray.svg"_s));
         icon.setIsMask(true);
 
         tray_icon = make_unique<QSystemTrayIcon>();
