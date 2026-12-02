@@ -107,7 +107,9 @@ void fetchModels(QNetworkAccessManager *nam, const QString &host, QObject *ctx,
         }
         QStringList names;
         for (const auto &m : response.object()[u"models"_s].toArray())
-            names << m.toObject()[u"name"_s].toString();
+            if (auto name = m.toObject()[u"name"_s].toString(); !name.isEmpty())
+                names << name;
+        names.removeDuplicates();
         cb(true, names);
     });
 }
@@ -330,6 +332,35 @@ private:
 
 }  // namespace
 
+// The model list arrives asynchronously; keep the existing result and its prompt.
+class OllamaItem : public albert::detail::DynamicItem
+{
+public:
+    OllamaItem(QString title, QString prompt, vector<Action> actions)
+        : value(u"ollama"_s, std::move(title), std::move(prompt),
+                [] { return Icon::image(u":ollama"_s); }, std::move(actions)) {}
+
+    QString id() const override { return value.id(); }
+    QString text() const override { return value.text(); }
+    QString subtext() const override { return value.subtext(); }
+    unique_ptr<Icon> icon() const override { return value.icon(); }
+    vector<Action> actions() const override
+    {
+        if (!models_requested && request_models)
+        {
+            models_requested = true;
+            request_models();
+        }
+        return value.actions();
+    }
+
+    StandardItem value;
+    QStringList models;
+    QString host;
+    function<void()> request_models;
+    mutable bool models_requested = false;
+};
+
 Plugin::Plugin() = default;
 Plugin::~Plugin() = default;
 
@@ -497,6 +528,37 @@ QWidget *Plugin::makePreview(const QString &prompt)
     });
 }
 
+void Plugin::updateModelItem(const shared_ptr<OllamaItem> &item)
+{
+    const auto configured = model();
+    const auto current = configured.isEmpty() ? pickModel(item->models) : configured;
+    item->value.setText(current.isEmpty() ? tr("Ask Ollama") : tr("Ask %1").arg(current));
+    auto actions = item->actions();
+    std::erase_if(actions, [](const Action &a) { return a.id == u"change-model"_s; });
+    if (!item->models.isEmpty())
+    {
+        const auto index = item->models.indexOf(current);
+        const auto next = item->models[(index + 1) % item->models.size()];
+        if (next != current)
+        {
+            Action change;
+            change.id = u"change-model"_s;
+            change.text = tr("Change Model: %1").arg(next);
+            change.hide_on_activation = false;
+            change.function = [this, weak = weak_ptr(item), next] {
+                if (auto result = weak.lock(); result && result->host == host())
+                {
+                    settings()->setValue(key_model, next);
+                    updateModelItem(result);
+                }
+            };
+            actions.insert(actions.begin() + 1, std::move(change));
+        }
+    }
+    item->value.setActions(std::move(actions));
+    item->dataChanged();
+}
+
 vector<RankItem> Plugin::rankItems(QueryContext &ctx)
 {
     const auto prompt = ctx.query().trimmed();
@@ -520,12 +582,26 @@ vector<RankItem> Plugin::rankItems(QueryContext &ctx)
     actions.emplace_back(u"copy"_s, tr("Copy answer"),
                          [this] { QApplication::clipboard()->setText(last_answer_); });
 
-    vector<RankItem> items;
-    items.emplace_back(StandardItem::make(u"ollama"_s,
-                                          model().isEmpty() ? tr("Ask Ollama") : tr("Ask %1").arg(model()),
-                                          prompt,
-                                          [] { return Icon::image(u":ollama"_s); },
-                                          std::move(actions)),
-                       1.0);
-    return items;
+    auto item = make_shared<OllamaItem>(model().isEmpty() ? tr("Ask Ollama") : tr("Ask %1").arg(model()),
+                                        prompt, std::move(actions));
+    // Fetch only when actions are requested, not on every global-search keystroke.
+    // Queue onto the plugin thread and discard responses for expired results.
+    item->request_models = [this, weak = weak_ptr(item)] {
+        QMetaObject::invokeMethod(this, [this, weak] {
+            auto result = weak.lock();
+            if (!result)
+                return;
+            result->host = host();
+            auto *nam = new QNetworkAccessManager(this);
+            fetchModels(nam, result->host, this, [this, weak, nam](bool reachable, const QStringList &names) {
+                nam->deleteLater();
+                if (auto current = weak.lock(); current && current->host == host() && reachable)
+                {
+                    current->models = names;
+                    updateModelItem(current);
+                }
+            });
+        }, Qt::QueuedConnection);
+    };
+    return {RankItem(item, 1.0)};
 }

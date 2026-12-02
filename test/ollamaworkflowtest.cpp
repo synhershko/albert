@@ -1,5 +1,8 @@
 #include <albert/app.h>
 #include <albert/config.h>
+#include <albert/extensionplugin.h>
+#include <albert/indexqueryhandler.h>
+#include <albert/querycontext.h>
 #include "../plugins/widgetsboxmodel/src/resultitemmodel.h"
 #include <QApplication>
 #include <QClipboard>
@@ -9,6 +12,11 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QListView>
+#include <QListWidget>
+#include <QLayout>
+#include <QDir>
+#include <QPlainTextEdit>
+#include <QSignalSpy>
 #include <QSettings>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -35,6 +43,8 @@ static void runWorkflow()
     qputenv("OLLAMA_HOST", QString("http://127.0.0.1:%1").arg(server.serverPort()).toUtf8());
     const QString markdown = "**Workflow answer**\n\n- Readable lists\n- `inline code`\n\n```sh\npwd\n```";
     QString scenario;
+    QStringList installed_models{"qwen3:test"};
+    QString expected_model = "qwen3:test";
     int chats = 0;
     int tool_calls = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
@@ -60,7 +70,10 @@ static void runWorkflow()
                     body = R"({"version":"test"})";
                 else if (path == "/api/tags")
                 {
-                    body = R"({"models":[{"name":"qwen3:test"}]})";
+                    QJsonArray models;
+                    for (const auto &name : installed_models)
+                        models.append(QJsonObject{{"name", name}});
+                    body = QJsonDocument(QJsonObject{{"models", models}}).toJson();
                     if (scenario == "models-error")
                         status = "503 Service Unavailable";
                 }
@@ -68,7 +81,7 @@ static void runWorkflow()
                 {
                     ++chats;
                     const auto request = QJsonDocument::fromJson(buffer.mid(end + 4)).object();
-                    check(request["model"].toString() == "qwen3:test", "selected installed model");
+                    check(request["model"].toString() == expected_model, "selected installed model");
                     check(request["stream"].toBool(true) == false, "non-streaming chat request");
                     body = QJsonDocument(QJsonObject{{"message", QJsonObject{{"content",
                         R"({"answer":"Workflow answer","command":""})"}}}}).toJson();
@@ -161,6 +174,9 @@ static void runWorkflow()
     auto *results = window->findChild<QListView *>("resultsList");
     auto *actions = window->findChild<QListView *>("actionList");
     check(input && results && actions, "launcher controls exist");
+    auto *input_frame = window->findChild<QWidget *>("inputFrame");
+    check(input_frame, "input frame exists");
+    const auto normal_width = input_frame->minimumWidth();
 
     for (const auto &mode : {"return", "keypad", "mouse", "action", "markdown", "chat-error", "invalid-answer", "models-error",
                              "mcp", "mcp-tool-error", "mcp-invalid", "mcp-unknown", "mcp-loop"})
@@ -178,6 +194,7 @@ static void runWorkflow()
                 && results->currentIndex().data(SubTextRole).toString() == "private workflow prompt " + scenario;
         }),
               "query has a selected result");
+        const auto normal_window_width = window->width();
         const auto chats_before = chats;
         const auto tools_before = tool_calls;
         if (scenario == "mouse")
@@ -213,6 +230,12 @@ static void runWorkflow()
         }
         check(displayed, "Enter/click displays the answer or a useful error");
         check(window->isVisible(), "answer keeps launcher open");
+        const auto margins = window->layout()->contentsMargins();
+        check(input_frame->width() == window->contentsRect().width() - margins.left() - margins.right(),
+              "preview input spans the full content width");
+        check(input_frame->width() > normal_width, "preview expands input beyond configured width");
+        check(config.value("widgetsboxmodel/window_width").toInt() == normal_width,
+              "preview does not persist its expanded width");
         if (scenario == "markdown")
         {
             auto *browser = window->findChild<QTextBrowser *>("answerText");
@@ -230,7 +253,99 @@ static void runWorkflow()
         check(tool_calls == tools_before + expected_tools, "expected MCP calls per activation");
         QTest::keyClick(input, Qt::Key_Escape);
         QTest::qWait(50);
+        check(input_frame->width() == normal_width, "closing preview restores configured input width");
+        check(window->width() == normal_window_width, "closing preview restores the window width");
     }
+
+    scenario = "cycle-models";
+    installed_models = {"llama:test", "qwen3:test", "gemma:test"};
+    QSettings config(qEnvironmentVariable("XDG_CONFIG_HOME") + "/albert/config", QSettings::IniFormat);
+    config.setValue("ollama/mcp_servers", "{}");
+    albert::app().show("ai cycle model prompt");
+    check(QTest::qWaitFor([&] {
+        return results->currentIndex().data(SubTextRole).toString() == "cycle model prompt";
+    }), "model cycling query arrives");
+    QTest::keyClick(input, Qt::Key_Right);
+    check(QTest::qWaitFor([&] { return actions->isVisible(); }), "model actions open");
+    check(QTest::qWaitFor([&] {
+        return actions->model()->index(1, 0).data().toString() == "Change Model: gemma:test";
+    }), "open action menu updates when installed models arrive");
+    QTest::keyClick(input, Qt::Key_Down);
+    for (const auto &next : {"gemma:test", "llama:test", "qwen3:test", "gemma:test"})
+    {
+        check(actions->currentIndex().data().toString() == QString("Change Model: %1").arg(next),
+              "one alternate action names the next model, including wraparound");
+        QTest::keyClick(input, Qt::Key_Return);
+        check(window->isVisible(), "model switching keeps the launcher open");
+        check(config.value("ollama/model").toString() == next, "model selection is persisted");
+        check(results->currentIndex().data(TextRole).toString() == QString("Ask %1").arg(next),
+              "result title reflects the selected model");
+        check(qobject_cast<QPlainTextEdit *>(input)->toPlainText() == "ai cycle model prompt",
+              "switching models preserves the prompt");
+    }
+    expected_model = "gemma:test";
+    QTest::keyClick(input, Qt::Key_Up);
+    const auto chats_before = chats;
+    QTest::keyClick(input, Qt::Key_Return);
+    check(QTest::qWaitFor([&] { return chats > chats_before; }), "next answer uses selected model");
+    QTest::keyClick(input, Qt::Key_Escape);
+    QTest::keyClick(input, Qt::Key_Escape);
+
+    // Empty and duplicate lists must not offer a no-op switch either.
+    for (const auto &models : {QStringList{"gemma:test"}, QStringList{}, QStringList{"gemma:test", "gemma:test"}})
+    {
+        installed_models = models;
+        const auto prompt = QString("no alternative %1").arg(models.size());
+        albert::app().show("ai " + prompt);
+        check(QTest::qWaitFor([&] {
+            return results->currentIndex().data(SubTextRole).toString() == prompt;
+        }), "no-alternative result arrives");
+        QSignalSpy changed(results->model(), &QAbstractItemModel::dataChanged);
+        results->currentIndex().data(ActionsListRole); // Start model discovery.
+        check(QTest::qWaitFor([&] { return !changed.isEmpty(); }), "model discovery completes");
+        for (const auto &name : results->currentIndex().data(ActionsListRole).toStringList())
+            check(!name.startsWith("Change Model:"), "no switch action without an alternative");
+    }
+
+    auto *apps = albert::app().extension<albert::IndexQueryHandler>("applications");
+    check(apps, "applications handler exists");
+    class AppContext : public albert::QueryContext
+    {
+    public:
+        explicit AppContext(albert::QueryHandler &handler) : handler_(handler) {}
+        bool isValid() const override { return true; }
+        const albert::QueryHandler &handler() const override { return handler_; }
+        QString trigger() const override { return "apps "; }
+        QString query() const override { return "AlbertHiddenFixture"; }
+        const albert::UsageScoring &usageScoring() const override { throw std::logic_error("unused"); }
+        albert::QueryHandler &handler_;
+    } app_context(*apps);
+    check(QTest::qWaitFor([&] { return apps->rankItems(app_context).size() == 1; }), "fixture app is indexed");
+    const auto app_item = apps->rankItems(app_context).front().item;
+    bool hidden = false;
+    for (const auto &action : app_item->actions())
+        if (action.id == "hide-application")
+        {
+            check(action.text == "Don't show this again", "application hiding action is named correctly");
+            action.function();
+            hidden = true;
+        }
+    check(hidden && apps->rankItems(app_context).empty(), "hidden app is immediately removed from search");
+    check(config.value("applications/hidden_applications").toStringList().contains("albert-hidden-fixture"),
+          "application blacklist is persisted");
+    apps->updateIndexItems();
+    QTest::qWait(200);
+    check(apps->rankItems(app_context).empty(), "reindexing does not restore hidden applications");
+    auto *apps_plugin = albert::app().extension<albert::ExtensionPlugin>("applications");
+    std::unique_ptr<QWidget> settings(apps_plugin->buildConfigWidget());
+    auto *hidden_list = settings->findChild<QListWidget *>("hiddenApplications");
+    auto *restore = settings->findChild<QPushButton *>("restoreApplications");
+    check(hidden_list && hidden_list->count() == 1 && restore, "hidden app can be managed in settings");
+    hidden_list->item(0)->setSelected(true);
+    restore->click();
+    check(apps->rankItems(app_context).size() == 1 && hidden_list->count() == 0,
+          "restoring from settings makes the app searchable again");
+    check(config.value("applications/hidden_applications").toStringList().isEmpty(), "restoration is persisted");
 
     QFile log(QString::fromStdString((albert::app().cacheLocation() / "albert.log").string()));
     check(log.open(QIODevice::ReadOnly), "persistent log exists");
@@ -278,9 +393,16 @@ int main(int argc, char **argv)
     config.setValue("showTray", false);
     config.setValue("hotkey", "");  // Headless tests have no X11 display for global shortcuts.
     config.setValue("widgetsboxmodel/hideOnFocusLoss", false);
+    config.setValue("widgetsboxmodel/window_width", 320); // Leave room for expansion on the 800px offscreen display.
     config.sync();
     QSettings state(dir.path() + "/data/albert/state", QSettings::IniFormat);
     state.setValue("last_used_version", albert::ALBERT_VERSION_STRING);
     state.sync();
+    const auto applications_dir = dir.path() + "/data/applications";
+    check(QDir().mkpath(applications_dir), "fixture application directory exists");
+    QFile desktop(applications_dir + "/albert-hidden-fixture.desktop");
+    check(desktop.open(QIODevice::WriteOnly), "fixture application can be written");
+    desktop.write("[Desktop Entry]\nType=Application\nName=AlbertHiddenFixture\nExec=/bin/true\n");
+    desktop.close();
     return albert::detail::run(argc, argv);
 }

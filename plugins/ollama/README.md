@@ -4,6 +4,11 @@ Ask questions with `ai <question>`. Select a model that supports tool calling to
 MCP servers. The plugin uses Qt's process, networking and JSON APIs; no MCP or
 Ollama SDK is required.
 
+Open a result's alternate actions and choose **Change Model: <name>** to select the
+next installed model. Repeat to cycle through all models. The launcher stays open,
+preserves your prompt, and saves the selection for future questions. The action is
+omitted when there is no alternative model.
+
 ## MCP configuration
 
 In Albert's **Ollama** plugin settings, enter a JSON object in **MCP servers (JSON)**

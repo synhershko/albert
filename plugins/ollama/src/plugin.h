@@ -6,6 +6,7 @@
 #include <albert/plugin/applications.h>
 #include <memory>
 class QNetworkAccessManager;
+class OllamaItem;
 
 class Plugin : public albert::ExtensionPlugin,
                public albert::GlobalQueryHandler
@@ -34,6 +35,7 @@ public:
 
 private:
     QWidget *makePreview(const QString &prompt);
+    void updateModelItem(const std::shared_ptr<OllamaItem> &item);
 
     // Remembered from the last answer, for the secondary item actions
     QString last_answer_;
