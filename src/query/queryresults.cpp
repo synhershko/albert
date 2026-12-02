@@ -60,6 +60,19 @@ bool QueryResults::activate(uint item_idx, uint action_idx)
     return false;
 }
 
+QWidget *QueryResults::preview(uint item_idx, uint action_idx) const
+{
+    try {
+        const auto actions = results.at(item_idx).item->actions();
+        if (const auto &a = actions.at(action_idx); a.preview)
+            return a.preview();
+    } catch (const out_of_range&) {
+    } catch (const exception &exc) {
+        WARN << "Exception in preview:" << exc.what();
+    }
+    return nullptr;
+}
+
 void QueryResults::onItemChanged(const Item *item)
 {
     // O(n) but since the results are populated lazy this should be okay.

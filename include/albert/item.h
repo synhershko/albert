@@ -7,6 +7,8 @@
 #include <functional>
 #include <vector>
 
+class QWidget;
+
 namespace albert
 {
 class Icon;
@@ -51,6 +53,11 @@ public:
 
     /// The activation behavior.
     bool hide_on_activation = true;
+
+    /// Optional factory for an inline preview widget.
+    /// If set, frontends that support it show the returned widget instead of
+    /// calling \ref function. The frontend takes ownership of the widget.
+    std::function<QWidget*()> preview;
 };
 
 

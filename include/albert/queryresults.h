@@ -57,6 +57,10 @@ public:
     /// Activates the action at _action_index_ of the result item at _item_index_.
     bool activate(uint item_index, uint action_index = 0);
 
+    /// Returns a new preview widget for the action at _action_index_ of the result item at
+    /// _item_index_ or nullptr if the action provides none. The caller takes ownership.
+    QWidget *preview(uint item_index, uint action_index) const;
+
     ///
     /// Appends a \ref QueryResult constructed from _extension_ and _item_.
     ///
