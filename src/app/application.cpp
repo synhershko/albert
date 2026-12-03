@@ -32,6 +32,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QStandardPaths>
 #include <iostream>
@@ -87,6 +88,8 @@ public:
     void show(const QString &text = {}) override;
     void hide();
     void toggle();
+    void retireSession();
+    void drainSessions();
 
     void showSettings(QString plugin_id = {}) override;
 
@@ -132,6 +135,9 @@ public:
 
     // Weak, lazy or optional
     std::unique_ptr<Session> session{nullptr};
+    std::vector<std::unique_ptr<Session>> retired_sessions;
+    bool frontend_ready = false;
+    bool draining_sessions = false;
     QPointer<SettingsWindow> settings_window{nullptr};
 
     PluginQueryHandler plugin_query_handler;
@@ -178,16 +184,16 @@ Application::Application(const Config &cfg):
     QTimer::singleShot(0, this, [this] { extension_registry.registerExtension(&plugin_provider); });
 
     connect(&frontend, &Frontend::visibleChanged,
-            this, [this]{
-                if (frontend.isVisible())
+            this, [this](bool visible){
+                frontend_ready = visible;
+                retireSession();
+                if (visible && !draining_sessions)
                     session = make_unique<Session>(query_engine, frontend);
-                else
-                    session.reset();
             });
 
     auto reset_session = [this] {
-        if (frontend.isVisible()) {
-            session.reset();  // Make sure session is deleted _before_ creating a new one
+        if (frontend_ready && !draining_sessions) {
+            retireSession();
             session = make_unique<Session>(query_engine, frontend);
         }
     };
@@ -198,7 +204,7 @@ Application::Application(const Config &cfg):
     connect(&query_engine, &QueryEngine::queryHandlerRemoved,
             this, [this, reset_session] {
                 // Join queries while their handlers and result items still exist.
-                session.reset();
+                drainSessions();
                 QTimer::singleShot(0, this, reset_session);
             });
 
@@ -219,7 +225,8 @@ Application::Application(const Config &cfg):
 Application::~Application()
 {
     delete settings_window.get();
-    session.reset();
+    frontend_ready = false;
+    drainSessions();
 
     extension_registry.deregisterExtension(&plugin_provider);  // unloads plugins
     extension_registry.deregisterExtension(&triggers_query_handler);
@@ -268,6 +275,32 @@ void Application::show(const QString &text)
 void Application::hide() { frontend.setVisible(false); }
 
 void Application::toggle() { frontend.setVisible(!frontend.isVisible()); }
+
+void Application::retireSession()
+{
+    if (!session)
+        return;
+    connect(session.get(), &Session::finished, this, [this] {
+        // Reclaim only after the producer's completion callback has unwound.
+        std::erase_if(retired_sessions, [](const auto &s) { return !s->isActive(); });
+    }, Qt::QueuedConnection);
+    auto *stopped = session.get();
+    retired_sessions.push_back(std::move(session));
+    stopped->stop();
+}
+
+void Application::drainSessions()
+{
+    const QScopedValueRollback draining_guard(draining_sessions, true);
+    // Joining async producers may pump events. Move ownership out first so
+    // queued cleanup cannot reenter a container while it is being destroyed.
+    auto draining = std::move(retired_sessions);
+    retired_sessions.clear();
+    if (session)
+        draining.push_back(std::move(session));
+    for (const auto &s : draining)
+        s->stop();
+}
 
 void Application::initRPC()
 {

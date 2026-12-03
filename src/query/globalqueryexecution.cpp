@@ -183,7 +183,8 @@ const albert::UsageScoring &GlobalQueryExecution::usageScoring() const
 
 void GlobalQueryExecution::cancel()
 {
-    disconnect(&d->future_watcher, &QFutureWatcher<void>::finished, this, nullptr);
+    // Keep the completion notification so canceled sessions can be reclaimed
+    // without joining their workers on the UI thread. Invalid results are discarded.
     d->future_watcher.cancel();
 }
 

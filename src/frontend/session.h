@@ -2,6 +2,7 @@
 
 #pragma once
 #include <QObject>
+#include <QTimer>
 #include <vector>
 #include <memory>
 class QueryEngine;
@@ -19,6 +20,13 @@ public:
     Session(QueryEngine &engine, albert::detail::Frontend &frontend);
     ~Session();
 
+    // Detach the UI and cancel without waiting for producers to finish.
+    void stop();
+    bool isActive() const;
+
+signals:
+    void finished();
+
 private:
 
     void runQuery(const QString &query);
@@ -26,6 +34,8 @@ private:
     QueryEngine &engine_;
     albert::detail::Frontend &frontend_;
     std::vector<std::unique_ptr<albert::detail::Query>> queries_;
+    QTimer query_timer_;
+    QString pending_query_;
     bool stopping_ = false;
 
 };

@@ -70,6 +70,9 @@ private slots:
     void preview_item_lifetime();
     void rate_limiter_coroutine_cooldown();
     void session_destruction_reentrant_input();
+    void session_deferred_start();
+    void session_stop_without_waiting_data();
+    void session_stop_without_waiting();
     void async_activation_callback_destruction();
     void results_mutation_callback_destruction();
 

@@ -5,6 +5,7 @@
 #include "backgroundexecutor.h"
 #include "download.h"
 #include "generatorqueryhandler.h"
+#include "globalqueryhandler.h"
 #include "query.h"
 #include "queryexecution.h"
 #include "queryresults.h"
@@ -1615,12 +1616,107 @@ void AlbertTests::session_destruction_reentrant_input()
     YieldingAsyncGenerator handler;
     registry.registerExtension(&handler);
     auto session = make_unique<Session>(engine, frontend);
+    QCoreApplication::processEvents();
     QCOMPARE(frontend.assigned, 1);
     QTimer::singleShot(0, &frontend, [&] { frontend.setInput("yielding again"); });
     session.reset();
     QCOMPARE(frontend.assigned, 1);
     registry.deregisterExtension(&handler);
     MockApp::here = previous_path;
+}
+
+namespace {
+class SessionFrontend : public detail::Frontend
+{
+public:
+    QString text;
+    detail::Query *current = nullptr;
+    int assigned = 0;
+    bool isVisible() const override { return true; }
+    void setVisible(bool) override {}
+    QString input() const override { return text; }
+    void setInput(const QString &value) override { text = value; emit inputChanged(text); }
+    unsigned long long winId() const override { return 0; }
+    QWidget *createFrontendConfigWidget() override { return nullptr; }
+    void setQuery(detail::Query *query) override { current = query; if (query) ++assigned; }
+};
+
+class SlowSessionHandler : public GlobalQueryHandler
+{
+public:
+    QSemaphore started, release;
+    QString id() const override { return "slow_session"; }
+    QString name() const override { return "Slow session"; }
+    QString description() const override { return {}; }
+    vector<RankItem> rankItems(QueryContext &) override
+    {
+        started.release();
+        release.tryAcquire(1, 2000);  // Bound failures so a regression cannot hang the suite.
+        return {};
+    }
+};
+}
+
+void AlbertTests::session_deferred_start()
+{
+    ExtensionRegistry registry;
+    QueryEngine engine(registry);
+    SessionFrontend frontend;
+    {
+        Session session(engine, frontend);
+        QCOMPARE(frontend.assigned, 0);
+        session.stop();
+        QCoreApplication::processEvents();
+        QCOMPARE(frontend.assigned, 0);
+    }
+    Session session(engine, frontend);
+    frontend.setInput("first");
+    frontend.setInput("latest");
+    QCOMPARE(frontend.assigned, 0);
+    QTRY_COMPARE(frontend.assigned, 1);
+    QCOMPARE(frontend.current->query(), "latest");
+}
+
+void AlbertTests::session_stop_without_waiting_data()
+{
+    QTest::addColumn<QString>("input");
+    QTest::newRow("global worker") << "search";
+    QTest::newRow("generator worker") << "slow_session search";
+}
+
+void AlbertTests::session_stop_without_waiting()
+{
+    QFETCH(QString, input);
+    ExtensionRegistry registry;
+    QueryEngine engine(registry);
+    SlowSessionHandler handler;
+    registry.registerExtension(&handler);
+    SessionFrontend frontend;
+    frontend.text = input;
+    auto old_session = make_unique<Session>(engine, frontend);
+    QTRY_VERIFY(handler.started.available() > 0);
+    QSignalSpy finished(old_session.get(), &Session::finished);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    old_session->stop();
+    QVERIFY(elapsed.elapsed() < 200);
+    QVERIFY(old_session->isActive());
+    QVERIFY(!frontend.current);
+    QCOMPARE(finished.count(), 0);
+
+    // Reopening must not wait for the previous producer or be cleared by its cleanup.
+    frontend.text.clear();
+    auto new_session = make_unique<Session>(engine, frontend);
+    QTRY_COMPARE(frontend.assigned, 2);
+    auto *current = frontend.current;
+    QVERIFY(current);
+    handler.release.release();
+    QTRY_COMPARE(finished.count(), 1);
+    QVERIFY(!old_session->isActive());
+    old_session.reset();
+    QCOMPARE(frontend.current, current);
+    new_session.reset();
+    registry.deregisterExtension(&handler);
 }
 
 void AlbertTests::async_activation_callback_destruction()
