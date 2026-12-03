@@ -21,9 +21,15 @@ QPixmap QIconEngineAdapter::pixmap(const QSize &size, QIcon::Mode mode, QIcon::S
     return scaledPixmap(size, mode, state, 1.0);
 }
 
-QPixmap QIconEngineAdapter::scaledPixmap(const QSize &device_independent_size, QIcon::Mode, QIcon::State, qreal scale)
+QPixmap QIconEngineAdapter::scaledPixmap(const QSize &size, QIcon::Mode, QIcon::State, qreal scale)
 {
-    return icon_->pixmap(device_independent_size, scale);
+    // Before Qt 6.8 QIcon passes physical pixels here. Icon::pixmap expects
+    // logical pixels and applies the device pixel ratio itself.
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    return icon_->pixmap(size / scale, scale);
+#else
+    return icon_->pixmap(size, scale);
+#endif
 }
 
 void QIconEngineAdapter::paint(QPainter *painter, const QRect &rect, QIcon::Mode, QIcon::State)
