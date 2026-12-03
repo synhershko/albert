@@ -712,6 +712,12 @@ if (BUILD_TESTS)
         endif()
 
         if (TARGET files AND TARGET widgetsboxmodel)
+            add_executable(files_search_workflow_test test/filessearchworkflowtest.cpp)
+            target_link_libraries(files_search_workflow_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets)
+            add_dependencies(files_search_workflow_test files widgetsboxmodel applications)
+            add_test(NAME files_search_workflow_test COMMAND files_search_workflow_test -p $<TARGET_FILE_DIR:files>)
+            set_tests_properties(files_search_workflow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
             add_executable(preview_navigation_test test/previewnavigationtest.cpp)
             target_link_libraries(preview_navigation_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets)
             add_dependencies(preview_navigation_test files widgetsboxmodel applications)
