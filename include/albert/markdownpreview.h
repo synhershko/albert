@@ -2,12 +2,23 @@
 #pragma once
 
 #include <QDesktopServices>
+#include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
+#include <QScrollBar>
 #include <QTextBrowser>
 #include <QTextDocument>
 
 namespace albert
 {
+inline constexpr qint64 markdownPreviewSizeLimit = 2 * 1024 * 1024;
+
+inline bool isMarkdownPreviewable(const QString &path)
+{
+    const QFileInfo file(path);
+    return file.isFile() && file.isReadable() && file.size() <= markdownPreviewSizeLimit;
+}
+
 // Shared typography and reading surface for file previews and assistant output.
 inline void configureMarkdownPreview(QTextBrowser *v)
 {
@@ -44,5 +55,25 @@ inline void configureMarkdownPreview(QTextBrowser *v)
         td { padding: 6px; }
         hr { color: rgba(127,127,127,0.4); }
     )"_s);
+}
+
+// Shared file renderer for Files and Obsidian quick view actions.
+inline QTextBrowser *createMarkdownPreview(const QString &path)
+{
+    if (!isMarkdownPreviewable(path))
+        return nullptr;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return nullptr;
+    const auto content = file.read(markdownPreviewSizeLimit + 1);
+    if (file.error() != QFileDevice::NoError || content.size() > markdownPreviewSizeLimit)
+        return nullptr;
+
+    auto *view = new QTextBrowser;
+    configureMarkdownPreview(view);
+    view->document()->setMarkdown(QString::fromUtf8(content), QTextDocument::MarkdownDialectGitHub);
+    view->moveCursor(QTextCursor::Start);
+    view->verticalScrollBar()->setValue(0);
+    return view;
 }
 }
