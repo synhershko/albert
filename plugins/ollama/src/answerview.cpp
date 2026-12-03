@@ -127,7 +127,27 @@ AnswerView::AnswerView(QWidget *parent) : QWidget(parent)
     });
     footer->addWidget(copy_);
     layout->addLayout(footer);
+    mcp_warning_ = new QLabel;
+    mcp_warning_->setObjectName(u"mcpWarning"_s);
+    mcp_warning_->setTextFormat(Qt::RichText);
+    mcp_warning_->setWordWrap(true);
+    mcp_warning_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    mcp_warning_->setOpenExternalLinks(false);
+    connect(mcp_warning_, &QLabel::linkActivated, this, [this](const QString &link) {
+        bool ok;
+        const auto index = link.toInt(&ok);
+        if (ok) emit mcpAuthenticationRequested(index);
+    });
+    layout->addWidget(mcp_warning_);
+    mcp_warning_->hide();
     setStatus(tr("Asking Ollama…"));
+}
+
+void AnswerView::setMcpWarning(const QString &html, const QString &details)
+{
+    mcp_warning_->setText(html);
+    mcp_warning_->setToolTip(details);
+    mcp_warning_->setVisible(!html.isEmpty());
 }
 
 void AnswerView::setModel(const QString &model)
@@ -238,6 +258,7 @@ void AnswerView::applyColors()
         QWidget#commandCard { background: %3; border: 1px solid %4; border-radius: 12px; }
         QLabel#commandTitle { color: %1; font-size: 9pt; font-weight: 600; }
         QLabel#answerStatus { color: %1; font-size: 10pt; }
+        QLabel#mcpWarning { color: %1; font-size: 9pt; }
         QPushButton { background: %3; border: 1px solid %4; border-radius: 8px;
                       padding: 7px 13px; font-size: 10pt; font-weight: 500; }
         QPushButton:hover { border-color: %2; }

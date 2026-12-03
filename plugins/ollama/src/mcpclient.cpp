@@ -68,9 +68,9 @@ QString parseMcpConfig(const QByteArray &json, QList<McpServerConfig> &configs, 
                 return invalid + key + u" must be a string."_s;
         config.command = expandEnvironment(obj[u"command"_s].toString(), resolve, error);
         config.url = QUrl(obj[u"url"_s].toString());
-        if (config.command.isEmpty() == obj[u"url"_s].toString().isEmpty())
+        if (obj[u"command"_s].toString().isEmpty() == obj[u"url"_s].toString().isEmpty())
             return invalid + u"provide exactly one of command or url."_s;
-        if (!config.command.isEmpty())
+        if (!obj[u"command"_s].toString().isEmpty())
         {
             if ((obj.contains(u"args"_s) && !obj[u"args"_s].isArray())
                 || (obj.contains(u"env"_s) && !obj[u"env"_s].isObject()))
@@ -133,8 +133,7 @@ QString parseMcpConfig(const QByteArray &json, QList<McpServerConfig> &configs, 
                 && url.host() != u"localhost"_s && url.host() != u"127.0.0.1"_s && url.host() != u"::1"_s)
                 return invalid + u"use HTTPS for authenticated remote servers."_s;
         }
-        if (!error.isEmpty())
-            return invalid + error;
+        config.configurationError = error;
         configs.append(config);
     }
     return {};
@@ -164,6 +163,8 @@ McpClient::~McpClient()
 
 void McpClient::start(Callback callback)
 {
+    if (!config_.configurationError.isEmpty())
+        return callback({}, config_.configurationError);
     if (config_.command.isEmpty())
         return initialize(std::move(callback));
     process_ = new QProcess(this);
@@ -312,9 +313,17 @@ void McpClient::send(const QJsonObject &message, std::function<void(const QStrin
         reply->deleteLater();
         if (stream->matched) return;
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 401 || status == 403)
+        {
+            authenticationRequired_ = true;
+            static const QRegularExpression metadata(uR"re(resource_metadata\s*=\s*"([^"]+)")re"_s,
+                                                    QRegularExpression::CaseInsensitiveOption);
+            resourceMetadata_ = QUrl(metadata.match(QString::fromUtf8(reply->rawHeader("WWW-Authenticate")))
+                                         .captured(1));
+        }
         QString error;
         if (reply->error() != QNetworkReply::NoError || status < 200 || status >= 300)
-            error = status == 401 || status == 403 ? u"MCP authentication failed. Check the bearer token."_s
+            error = status == 401 || status == 403 ? u"Authentication required."_s
                   : status == 404 ? u"MCP endpoint or session unavailable. Open a new preview to reconnect."_s
                   : u"MCP HTTP request failed (status %1)."_s.arg(status);
         else if (expectsResponse)
@@ -376,19 +385,57 @@ void McpTools::start(const QList<McpServerConfig> &configs, std::function<void(c
 {
     configs_ = configs;
     ready_ = std::move(ready);
-    startNext(0);
+    if (configs_.isEmpty()) return std::exchange(ready_, {})({});
+    for (int index = 0; index < configs_.size(); ++index)
+        discovering_.insert(index, new McpClient(configs_[index], this));
+    discoveryTimer_ = new QTimer(this);
+    discoveryTimer_->setSingleShot(true);
+    connect(discoveryTimer_, &QTimer::timeout, this, [this] {
+        const auto pending = discovering_;
+        for (auto it = pending.begin(); it != pending.end(); ++it)
+        {
+            disconnectServer(it.value(), it.key(), u"MCP connection or tool discovery timed out. Ask again to retry."_s);
+            finishDiscovery(it.key());
+        }
+    });
+    discoveryTimer_->start(discoveryTimeoutMs_);
+    reportProgress();
+    const auto pending = discovering_;
+    for (auto it = pending.begin(); it != pending.end(); ++it)
+    {
+        const auto index = it.key();
+        auto *client = it.value();
+        client->start([this, client, index](const QJsonObject &result, const QString &error) {
+            if (!discovering_.contains(index)) return;
+            if (!error.isEmpty())
+            {
+                disconnectServer(client, index, error);
+                return finishDiscovery(index);
+            }
+            if (!result[u"capabilities"_s].toObject().contains(u"tools"_s)) return finishDiscovery(index);
+            listTools(client, index);
+        });
+    }
 }
 
-void McpTools::startNext(int index)
+void McpTools::reportProgress()
 {
-    if (index == configs_.size()) return ready_({});
-    auto *client = new McpClient(configs_[index], this);
-    client->start([this, client, index](const QJsonObject &result, const QString &error) {
-        if (!error.isEmpty()) return ready_(configs_[index].name + u": "_s + error);
-        if (!result[u"capabilities"_s].toObject().contains(u"tools"_s)) return startNext(index + 1);
-        cursors_.clear();
-        listTools(client, index);
-    });
+    QStringList names;
+    for (auto it = discovering_.begin(); it != discovering_.end(); ++it)
+        names << configs_[it.key()].name;
+    emit discoveryProgress(names);
+}
+
+void McpTools::finishDiscovery(int index)
+{
+    if (!discovering_.remove(index)) return;
+    cursors_.remove(index);
+    reportProgress();
+    if (discovering_.isEmpty() && ready_)
+    {
+        discoveryTimer_->stop();
+        std::exchange(ready_, {})({});
+    }
 }
 
 void McpTools::listTools(McpClient *client, int index, const QString &cursor)
@@ -396,27 +443,32 @@ void McpTools::listTools(McpClient *client, int index, const QString &cursor)
     QJsonObject params;
     if (!cursor.isEmpty()) params.insert(u"cursor"_s, cursor);
     client->request(u"tools/list"_s, params, [this, client, index](const QJsonObject &result, const QString &error) {
+        if (!discovering_.contains(index)) return;
         const auto prefix = configs_[index].name + u": "_s;
-        if (!error.isEmpty()) return ready_(prefix + error);
-        if (!result[u"tools"_s].isArray()) return ready_(prefix + u"Invalid MCP tool list."_s);
+        const auto failed = [this, client, index](const QString &reason) {
+            disconnectServer(client, index, reason);
+            finishDiscovery(index);
+        };
+        if (!error.isEmpty()) return failed(error);
+        if (!result[u"tools"_s].isArray()) return failed(u"Invalid MCP tool list."_s);
         for (const auto &value : result[u"tools"_s].toArray())
         {
             const auto tool = value.toObject();
             const auto name = tool[u"name"_s].toString();
             if (name.isEmpty() || !tool[u"inputSchema"_s].isObject() || tools_.size() >= 1024)
-                return ready_(prefix + u"Invalid or oversized MCP tool list."_s);
+                return failed(u"Invalid or oversized MCP tool list."_s);
             // Stable within a preview, bounded, and collision-free even for unusual server/tool names.
-            const auto alias = u"mcp_%1_%2"_s.arg(index).arg(tools_.size());
-            routes_.insert(alias, {client, name});
+            const auto alias = u"mcp_%1_%2"_s.arg(index).arg(nextToolId_++);
+            routes_.insert(alias, {client, name, index});
             tools_.append(QJsonObject{{u"type"_s, u"function"_s}, {u"function"_s, QJsonObject{
                 {u"name"_s, alias}, {u"description"_s, prefix + name + u" — "_s + tool[u"description"_s].toString()},
                 {u"parameters"_s, tool[u"inputSchema"_s]}}}});
         }
         const auto next = result[u"nextCursor"_s].toString();
-        if (next.isEmpty()) return startNext(index + 1);
-        if (cursors_.contains(next) || cursors_.size() >= 100)
-            return ready_(prefix + u"MCP tool pagination did not terminate."_s);
-        cursors_.insert(next);
+        if (next.isEmpty()) return finishDiscovery(index);
+        if (cursors_[index].contains(next) || cursors_[index].size() >= 100)
+            return failed(u"MCP tool pagination did not terminate."_s);
+        cursors_[index].insert(next);
         listTools(client, index, next);
     });
 }
@@ -425,7 +477,28 @@ void McpTools::call(const QString &name, const QJsonObject &arguments, McpClient
 {
     const auto route = routes_.constFind(name);
     if (route == routes_.cend()) return callback({}, u"Unknown MCP tool requested by the model."_s);
-    route->client->request(u"tools/call"_s, {{u"name"_s, route->name}, {u"arguments"_s, arguments}}, std::move(callback));
+    const auto target = *route;
+    target.client->request(u"tools/call"_s, {{u"name"_s, target.name}, {u"arguments"_s, arguments}},
+                          [this, target, callback = std::move(callback)](const QJsonObject &result, const QString &error) {
+        if (!error.isEmpty()) disconnectServer(target.client, target.index, error);
+        callback(result, error);
+    });
+}
+
+void McpTools::disconnectServer(McpClient *client, int index, const QString &error)
+{
+    disconnected_.append({configs_[index], error, client->authenticationRequired(), client->resourceMetadata()});
+    for (qsizetype i = tools_.size(); i-- > 0;)
+    {
+        const auto name = tools_[i].toObject()[u"function"_s].toObject()[u"name"_s].toString();
+        if (routes_.value(name).client == client)
+        {
+            tools_.removeAt(i);
+            routes_.remove(name);
+        }
+    }
+    client->deleteLater();
+    emit serversChanged();
 }
 
 QString McpTools::resultText(const QJsonObject &result)

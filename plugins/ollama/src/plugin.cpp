@@ -1,12 +1,15 @@
 #include "answerview.h"
 #include "commandsafety.h"
 #include "mcpclient.h"
+#include "mcpoauth.h"
 #include "plugin.h"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QUrl>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QFileInfo>
@@ -22,6 +25,7 @@
 #include <QNetworkReply>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -179,6 +183,12 @@ public:
             if (!plugin_.runCommand(command))
                 setStatus(tr("Blocked: command failed the safety check."), true);
         });
+        connect(this, &AnswerView::mcpAuthenticationRequested, this, [this](int index) {
+            if (!mcp_ || index < 0 || index >= mcp_->disconnectedServers().size()) return;
+            const auto &server = mcp_->disconnectedServers()[index];
+            if (server.authenticationRequired && oauthServers_.contains(server.config.url))
+                plugin_.mcpAuthentication(server.config.url)->authenticate(server.resourceMetadata);
+        });
 
         nam_ = new QNetworkAccessManager(this);  // replies are children → aborted with widget
         send(prompt);
@@ -216,15 +226,73 @@ private:
                              QJsonObject{{u"role"_s, u"user"_s}, {u"content"_s, prompt}}};
                 QList<McpServerConfig> configs;
                 const auto error = parseMcpConfig(plugin_.mcpConfig().toUtf8(), configs);
-                if (!error.isEmpty()) return setStatus(error, true);
                 mcp_ = new McpTools(this);
-                setStatus(tr("Connecting to MCP servers…"));
-                mcp_->start(configs, [this](const QString &error) {
-                    if (!error.isEmpty()) return setStatus(tr("MCP connection failed: %1").arg(error), true);
-                    chat();
+                connect(mcp_, &McpTools::serversChanged, this, [this] { updateMcpWarning(); });
+                connect(mcp_, &McpTools::discoveryProgress, this, [this](const QStringList &names) {
+                    if (!names.isEmpty())
+                        setStatus(tr("Connecting to MCP servers: %1… (up to 5 seconds)").arg(names.join(u", "_s)));
                 });
+                if (!error.isEmpty())
+                {
+                    setMcpWarning(tr("⚠ MCP configuration unavailable"), error);
+                    return chat();
+                }
+                setStatus(tr("Connecting to MCP servers…"));
+                prepareMcp(configs, 0);
             });
         });
+    }
+
+    void prepareMcp(QList<McpServerConfig> configs, int index)
+    {
+        if (index == configs.size())
+            return mcp_->start(configs, [this](const QString &) {
+                INFO << "MCP discovery finished; tools:" << mcp_->tools().size()
+                     << "disconnected servers:" << mcp_->disconnectedServers().size();
+                updateMcpWarning();
+                chat();
+            });
+        const auto &config = configs[index];
+        if (config.url.isEmpty() || config.headers.contains("authorization") || !config.configurationError.isEmpty())
+            return prepareMcp(configs, index + 1);
+        auto *auth = plugin_.mcpAuthentication(config.url);
+        oauthServers_.insert(config.url);
+        connect(auth, &McpOAuth::changed, this, [this] { updateMcpWarning(); });
+        auth->prepare([guard = QPointer<AnswerWidget>(this), configs, index](const QByteArray &token) mutable {
+            if (!guard) return;
+            if (!token.isEmpty()) configs[index].headers.insert("authorization", "Bearer " + token);
+            guard->prepareMcp(configs, index + 1);
+        });
+    }
+
+    void updateMcpWarning()
+    {
+        if (!mcp_) return;
+        QStringList names, details;
+        int index = 0;
+        for (const auto &server : mcp_->disconnectedServers())
+        {
+            auto name = server.config.name.toHtmlEscaped();
+            details << server.config.name + u": "_s + server.error;
+            // A cached OAuth bearer token is also eligible for interactive reauthentication.
+            if (server.authenticationRequired && oauthServers_.contains(server.config.url))
+            {
+                auto *auth = plugin_.mcpAuthentication(server.config.url);
+                if (!invalidatedAuth_.contains(index))
+                {
+                    invalidatedAuth_.insert(index);
+                    auth->invalidateToken();
+                }
+                if (!auth->status().isEmpty())
+                    name += u" — "_s + auth->status().toHtmlEscaped();
+                if (!auth->busy() && (!auth->hasToken() || auth->status().isEmpty()))
+                    name += u" (<a href=\"%1\">%2</a>)"_s.arg(index).arg(tr("Authenticate"));
+            }
+            names << name;
+            ++index;
+        }
+        setMcpWarning(names.isEmpty() ? QString() : tr("⚠ Disconnected MCP servers: %1").arg(names.join(u" · "_s)),
+                      details.join(u'\n'));
     }
 
     void chat()
@@ -304,9 +372,12 @@ private:
         setStatus(tr("Running MCP tool %1 of %2…").arg(index + 1).arg(calls.size()));
         mcp_->call(name, function[u"arguments"_s].toObject(),
                    [this, calls, index, name](const QJsonObject &result, const QString &error) {
-            if (!error.isEmpty()) return setStatus(tr("MCP tool failed: %1").arg(error), true);
+            updateMcpWarning();
+            if (!error.isEmpty() && mcp_->disconnectedServers().isEmpty())
+                return setStatus(tr("MCP tool failed: %1").arg(error), true);
             messages_.append(QJsonObject{{u"role"_s, u"tool"_s}, {u"tool_name"_s, name},
-                                         {u"content"_s, McpTools::resultText(result)}});
+                                         {u"content"_s, error.isEmpty() ? McpTools::resultText(result)
+                                              : tr("Tool unavailable: %1").arg(error)}});
             callTools(calls, index + 1);
         });
     }
@@ -326,6 +397,8 @@ private:
     QString model_;
     QJsonArray messages_;
     McpTools *mcp_ = nullptr;
+    QSet<QUrl> oauthServers_;
+    QSet<int> invalidatedAuth_;
     int rounds_ = 0;
     qsizetype calls_ = 0;
 };
@@ -363,6 +436,22 @@ public:
 
 Plugin::Plugin() = default;
 Plugin::~Plugin() = default;
+
+McpOAuth *Plugin::mcpAuthentication(const QUrl &url)
+{
+    const auto key = url.toString(QUrl::FullyEncoded);
+    auto *&auth = mcp_authentication_[key];
+    if (!auth)
+    {
+        const auto hash = QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex();
+        const auto file = QString::fromStdString((dataLocation() / ("mcp-oauth-" + hash.toStdString() + ".json")).string());
+        auth = new McpOAuth(url, file, this);
+        connect(auth, &McpOAuth::openBrowser, this, [auth](const QUrl &authorizationUrl) {
+            if (!QDesktopServices::openUrl(authorizationUrl)) auth->browserFailed();
+        });
+    }
+    return auth;
+}
 
 QString Plugin::host() const
 {
@@ -452,13 +541,13 @@ QWidget *Plugin::buildConfigWidget()
     auto *mcpNote = new QLabel(tr("MCP servers make tools available to Ollama. Enabled servers start when "
                                   "you ask a question, and the model can call their tools automatically. "
                                   "Use command/args for local servers or url for Streamable HTTP. "
-                                  "For authentication, set bearerTokenEnv to an environment variable containing "
-                                  "a JWT, access token or API key. Leave it out for public servers."));
+                                  "For servers such as Linear, click Authenticate below the answer to sign in. "
+                                  "Alternatively, set bearerTokenEnv to a JWT, access token or API key variable."));
     mcpNote->setWordWrap(true);
     l->addRow(mcpNote);
     auto *mcpConfig = new QPlainTextEdit;
     mcpConfig->setObjectName(u"mcpServersConfig"_s);
-    mcpConfig->setPlaceholderText(uR"({"mcpServers":{"linear":{"url":"https://mcp.linear.app/mcp","bearerTokenEnv":"LINEAR_TOKEN"}}})"_s);
+    mcpConfig->setPlaceholderText(uR"({"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}})"_s);
     mcpConfig->setPlainText(this->mcpConfig());
     mcpConfig->setMinimumHeight(150);
     l->addRow(tr("MCP servers (JSON)"), mcpConfig);

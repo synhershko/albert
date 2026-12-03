@@ -21,6 +21,7 @@ struct McpServerConfig
     QProcessEnvironment environment;
     QUrl url;
     QMap<QByteArray, QByteArray> headers;
+    QString configurationError;
 };
 
 // Validation does not resolve secrets; resolution happens when a preview starts.
@@ -34,6 +35,8 @@ public:
     ~McpClient() override;
     void start(Callback);
     void request(const QString &method, const QJsonObject &params, Callback);
+    bool authenticationRequired() const { return authenticationRequired_; }
+    const QUrl &resourceMetadata() const { return resourceMetadata_; }
 
 private:
     void initialize(Callback);
@@ -51,25 +54,47 @@ private:
     QString failure_;
     int nextId_ = 0;
     int timeoutMs_;
+    bool authenticationRequired_ = false;
+    QUrl resourceMetadata_;
 };
 
 // A preview owns a bridge: closing it cancels network work and stops local servers.
 class McpTools : public QObject
 {
+    Q_OBJECT
 public:
-    explicit McpTools(QObject *parent = nullptr) : QObject(parent) {}
+    struct DisconnectedServer {
+        McpServerConfig config;
+        QString error;
+        bool authenticationRequired;
+        QUrl resourceMetadata;
+    };
+    explicit McpTools(QObject *parent = nullptr, int discoveryTimeoutMs = 5000)
+        : QObject(parent), discoveryTimeoutMs_(discoveryTimeoutMs) {}
     void start(const QList<McpServerConfig> &, std::function<void(const QString &)>);
     const QJsonArray &tools() const { return tools_; }
     void call(const QString &name, const QJsonObject &arguments, McpClient::Callback);
     static QString resultText(const QJsonObject &);
+    const QList<DisconnectedServer> &disconnectedServers() const { return disconnected_; }
+
+signals:
+    void serversChanged();
+    void discoveryProgress(const QStringList &pendingServers);
 
 private:
-    void startNext(int index);
+    void finishDiscovery(int index);
+    void reportProgress();
     void listTools(McpClient *, int index, const QString &cursor = {});
-    struct Route { McpClient *client; QString name; };
+    void disconnectServer(McpClient *, int index, const QString &error);
+    struct Route { McpClient *client; QString name; int index; };
     QList<McpServerConfig> configs_;
     QMap<QString, Route> routes_;
     QJsonArray tools_;
-    QSet<QString> cursors_;
+    QMap<int, QSet<QString>> cursors_;
+    QMap<int, McpClient *> discovering_;
+    QTimer *discoveryTimer_ = nullptr;
+    int discoveryTimeoutMs_;
+    int nextToolId_ = 0;
     std::function<void(const QString &)> ready_;
+    QList<DisconnectedServer> disconnected_;
 };

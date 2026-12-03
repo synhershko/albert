@@ -19,8 +19,8 @@ or `{"mcpServers": {}}` disables MCP. Invalid configuration is not saved.
 {
   "mcpServers": {
     "linear": {
-      "url": "https://mcp.linear.app/mcp",
-      "bearerTokenEnv": "LINEAR_TOKEN"
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp"
     },
     "filesystem": {
       "command": "npx",
@@ -31,10 +31,19 @@ or `{"mcpServers": {}}` disables MCP. Invalid configuration is not saved.
 }
 ```
 
-Set `LINEAR_TOKEN` in Albert's environment before launching Albert. It can contain
-a bearer access token, JWT accepted by the server, or Linear API key. Tokens are
-passed unchanged as `Authorization: Bearer <token>`. The plugin does not obtain,
-refresh, or validate JWTs locally. Linear also offers
+Ask a question, then click **Authenticate** beside Linear in the small warning
+below the answer. Complete the browser consent screen and ask your next question
+to use its tools. The answer remains available during login. Authentication uses
+OAuth discovery, dynamic public-client registration, PKCE and a local loopback
+callback. Closing the preview or switching to the browser does not cancel login.
+Tokens are reused and refreshed automatically on subsequent questions.
+
+For manual authentication, add `"bearerTokenEnv": "LINEAR_TOKEN"` and set
+`LINEAR_TOKEN` in Albert's environment before launching Albert. It can contain a
+bearer access token, JWT accepted by the server, or Linear API key. Explicit
+credentials take precedence over browser authentication; update them in settings
+or remove them to use browser login. Tokens are passed unchanged as
+`Authorization: Bearer <token>`; JWTs are not validated locally. Linear also offers
 `https://mcp.linear.app/mcp/readonly` for a server exposing only read tools; see
 [Linear's authentication documentation](https://linear.app/docs/mcp).
 
@@ -55,7 +64,7 @@ Each named server accepts:
 
 `${VARIABLE}` references in local commands, arguments, working directories,
 environment overrides, tokens and header values are expanded when a question
-starts. Missing or empty referenced variables produce an error. Use only one
+starts. Missing or empty referenced variables disconnect only that server. Use only one
 source of the Authorization header. Remote servers with headers require HTTPS;
 HTTP is allowed for localhost development. Redirects are not followed.
 
@@ -63,6 +72,10 @@ Configuration is stored in Albert's settings (`ollama/mcp_servers`). Literal
 credentials in that configuration are stored as plain text; use environment
 references to keep credentials out of the settings file. Prompts, tool arguments,
 tool results and server stderr are not written to the plugin's diagnostics.
+Browser credentials are stored separately in `mcp-oauth-<endpoint hash>.json` in
+the plugin's data directory, with owner-only read/write permissions. These files
+contain unencrypted access and refresh tokens; deleting one while Albert is
+closed forgets that server's login.
 
 ## Behavior and limits
 
@@ -72,23 +85,31 @@ servers' permissions. Enable only servers and access scopes you intend the model
 to use. Closing the preview stops local processes and releases its connections;
 this cannot undo a tool action already accepted by a server.
 
-The bridge initializes each server, discovers all pages of tools, and assigns
+The bridge initializes servers concurrently, discovers all pages of tools, and assigns
 collision-free tool aliases across servers. It sends Ollama non-streaming chat
 requests, preserves assistant tool-call messages, executes calls in order, and
 passes text and structured tool results back to the model until it answers.
-MCP `isError` results are returned to the model; transport/protocol failures stop
-the preview with an error and are never automatically retried. Reopen the preview
-to reconnect after session expiry.
+MCP `isError` results are returned to the model. Connection, discovery and
+tool-transport failures disconnect only the affected server; other servers and
+ordinary answers continue working. Incomplete tool lists are discarded. A small
+footer warning lists disconnected servers, with details on hover and an
+**Authenticate** link for remote servers requiring browser login. Failed tool
+calls are reported to the model and never automatically replayed. Reopen the
+preview to reconnect after session expiry or authentication.
 
 Supported transports are newline-delimited stdio and Streamable HTTP with JSON or
 SSE POST responses, including session and negotiated protocol headers. The client
 requests protocol `2025-06-18` and also accepts `2025-03-26` and `2024-11-05`.
-Legacy HTTP+SSE endpoints, OAuth browser login/token refresh, unsolicited SSE GET
+Legacy HTTP+SSE endpoints, unsolicited SSE GET
 subscriptions, sampling, elicitation, prompts and resource discovery are not
 implemented. Server pings receive a response; unsupported server requests receive
 JSON-RPC method-not-found. Non-text media blocks are represented as omitted content.
 
-Each MCP request has a 120-second deadline and an 8 MiB response limit. Discovery
+Connection and tool discovery share a five-second deadline across all servers;
+servers that are still pending are skipped for that question. Their names appear
+while connecting, and failures are shown in the footer immediately. A first-time
+`npx` package download may need another question once the package is cached.
+Tool calls have a 120-second deadline and an 8 MiB response limit. Discovery
 is bounded to 1,024 tools and 100 continuation pages per server. A question is
 limited to 16 tool rounds and 64 calls. The existing command suggestion safety
 checks still apply to shell commands shown in the answer.

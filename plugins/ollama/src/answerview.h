@@ -14,9 +14,11 @@ public:
     void setModel(const QString &model);
     void setStatus(const QString &text, bool error = false);
     void setAnswer(const QString &answer, const QString &command, const QString &blockedReason = {});
+    void setMcpWarning(const QString &html, const QString &details = {});
 
 signals:
     void runCommandRequested(const QString &command);
+    void mcpAuthenticationRequested(int serverIndex);
 
 protected:
     void changeEvent(QEvent *) override;
@@ -27,6 +29,7 @@ private:
     void formatAnswer();
     QLabel *model_;
     QLabel *status_;
+    QLabel *mcp_warning_;
     QProgressBar *progress_;
     QTextBrowser *text_ = nullptr;
     QWidget *command_card_;

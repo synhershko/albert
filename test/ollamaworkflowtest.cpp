@@ -11,13 +11,14 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
 #include <QListView>
 #include <QListWidget>
 #include <QLayout>
 #include <QDir>
 #include <QPlainTextEdit>
-#include <QSignalSpy>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -47,6 +48,7 @@ static void runWorkflow()
     QString expected_model = "qwen3:test";
     int chats = 0;
     int tool_calls = 0;
+    int auth_requests = 0;
     QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
         while (auto *socket = server.nextPendingConnection())
         {
@@ -96,6 +98,14 @@ static void runWorkflow()
                                                   .toJson(QJsonDocument::Compact))}}}}).toJson();
                     else if (scenario == "invalid-answer")
                         body = "not JSON";
+                    else if (scenario == "mcp-offline" || scenario == "mcp-missing-token"
+                             || (scenario == "mcp-disconnect" && request["messages"].toArray().size() > 2))
+                    {
+                        check(!request.contains("tools") && request.contains("format"), "answers continue without disconnected tools");
+                        if (scenario == "mcp-disconnect")
+                            check(request["messages"].toArray()[3].toObject()["content"].toString().contains("unavailable"),
+                                  "tool connection failure is returned to model");
+                    }
                     else if (scenario.startsWith("mcp"))
                     {
                         check(!request.contains("format"), "tool requests do not constrain the output schema");
@@ -149,11 +159,19 @@ static void runWorkflow()
                               "JSON argument object forwarded unchanged");
                         result = {{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "private MCP result"}}}}};
                         if (scenario == "mcp-tool-error") result.insert("isError", true);
+                        if (scenario == "mcp-disconnect") status = "401 Unauthorized";
                     }
                     else
                         check(false, "unexpected MCP request");
                     if (status != "202 Accepted")
                         body = QJsonDocument(QJsonObject{{"jsonrpc", "2.0"}, {"id", request["id"]}, {"result", result}}).toJson();
+                }
+                else if (path == "/unauthorized") status = "401 Unauthorized";
+                else if (path == "/stall") return;
+                else if (path.startsWith("/.well-known/"))
+                {
+                    ++auth_requests;
+                    body = "{}"; // Display a retryable discovery error without opening a browser.
                 }
                 else
                     check(false, "unexpected HTTP request");
@@ -179,14 +197,27 @@ static void runWorkflow()
     const auto normal_width = input_frame->minimumWidth();
 
     for (const auto &mode : {"return", "keypad", "mouse", "action", "markdown", "chat-error", "invalid-answer", "models-error",
-                             "mcp", "mcp-tool-error", "mcp-invalid", "mcp-unknown", "mcp-loop"})
+                             "mcp", "mcp-tool-error", "mcp-invalid", "mcp-unknown", "mcp-loop",
+                             "mcp-partial", "mcp-offline", "mcp-missing-token", "mcp-disconnect", "mcp-stall"})
     {
         scenario = mode;
         QSettings config(qEnvironmentVariable("XDG_CONFIG_HOME") + "/albert/config", QSettings::IniFormat);
-        config.setValue("ollama/mcp_servers", scenario.startsWith("mcp")
-            ? QString::fromUtf8(QJsonDocument(QJsonObject{{"mcpServers", QJsonObject{{"fixture", QJsonObject{
-                {"url", QString("http://127.0.0.1:%1/mcp").arg(server.serverPort())}}}}}}).toJson())
-            : QString());
+        QJsonObject servers;
+        if (scenario.startsWith("mcp") && scenario != "mcp-offline" && scenario != "mcp-missing-token")
+            servers.insert("fixture", QJsonObject{{"url", QString("http://127.0.0.1:%1/mcp").arg(server.serverPort())}});
+        if (scenario == "mcp-partial" || scenario == "mcp-offline" || scenario == "mcp-missing-token" || scenario == "mcp-stall")
+        {
+            QJsonObject remote{{"type", "http"}, {"url", QString("http://127.0.0.1:%1/unauthorized").arg(server.serverPort())}};
+            if (scenario == "mcp-missing-token")
+            {
+                qunsetenv("ALBERT_WORKFLOW_MISSING_TOKEN");
+                remote.insert("bearerTokenEnv", "ALBERT_WORKFLOW_MISSING_TOKEN");
+            }
+            servers.insert("<linear>", remote);
+        }
+        if (scenario == "mcp-stall")
+            servers.insert("slow", QJsonObject{{"url", QString("http://127.0.0.1:%1/stall").arg(server.serverPort())}});
+        config.setValue("ollama/mcp_servers", QString::fromUtf8(QJsonDocument(QJsonObject{{"mcpServers", servers}}).toJson()));
         config.sync();
         albert::app().show("ai private workflow prompt " + scenario);
         check(QTest::qWaitFor([&] {
@@ -216,12 +247,19 @@ static void runWorkflow()
                                : scenario == "mcp-invalid" ? "Ollama returned an invalid MCP tool call"
                                : scenario == "mcp-unknown" ? "MCP tool failed:"
                                : "Workflow answer";
+        if (scenario == "mcp-stall")
+            check(QTest::qWaitFor([&] {
+                auto *warning = window->findChild<QLabel *>("mcpWarning");
+                auto *answer = window->findChild<QTextBrowser *>("answerText");
+                return warning && warning->isVisible() && warning->text().contains("Authenticate")
+                    && answer && answer->toPlainText().contains("slow");
+            }, 2000), "authentication warning appears while another server is still connecting");
         const auto displayed = QTest::qWaitFor([&] {
             for (auto *browser : window->findChildren<QTextBrowser *>())
                 if (browser->isVisible() && browser->toPlainText().startsWith(expected))
                     return true;
             return false;
-        });
+        }, 10000);
         if (!displayed)
         {
             qWarning() << "Failed scenario:" << scenario << "window visible:" << window->isVisible();
@@ -236,6 +274,29 @@ static void runWorkflow()
         check(input_frame->width() > normal_width, "preview expands input beyond configured width");
         check(config.value("widgetsboxmodel/window_width").toInt() == normal_width,
               "preview does not persist its expanded width");
+        auto *warning = window->findChild<QLabel *>("mcpWarning");
+        check(warning, "MCP warning footer exists");
+        const bool disconnected = scenario == "mcp-partial" || scenario == "mcp-offline"
+                                  || scenario == "mcp-missing-token" || scenario == "mcp-disconnect" || scenario == "mcp-stall";
+        check(warning->isVisible() == disconnected, "only disconnected servers show a footer warning");
+        if (disconnected)
+        {
+            check(warning->text().contains("Disconnected MCP servers:"), "footer describes disconnected servers");
+            if (scenario != "mcp-disconnect")
+                check(warning->text().contains("&lt;linear&gt;"), "server names are escaped in the footer");
+            if (scenario != "mcp-missing-token")
+                check(warning->text().contains("Authenticate"), "authentication failure offers a sign-in link");
+        }
+        if (scenario == "mcp-offline")
+        {
+            const auto before = auth_requests;
+            QMetaObject::invokeMethod(warning, "linkActivated", Q_ARG(QString, "0"));
+            check(QTest::qWaitFor([&] { return auth_requests > before && warning->text().contains("does not match"); }),
+                  "authentication link performs discovery and shows a recoverable failure");
+            check(warning->text().contains("Authenticate"), "failed authentication can be retried");
+            check(window->findChild<QTextBrowser *>("answerText")->toPlainText().startsWith("Workflow answer"),
+                  "authentication does not replace the answer");
+        }
         if (scenario == "markdown")
         {
             auto *browser = window->findChild<QTextBrowser *>("answerText");
@@ -247,9 +308,12 @@ static void runWorkflow()
             check(QApplication::clipboard()->text() == markdown, "copy preserves the original answer");
         }
         const int expected_chats = scenario == "models-error" ? 0 : scenario == "mcp-loop" ? 17
-                                 : scenario == "mcp" || scenario == "mcp-tool-error" ? 2 : 1;
+                                 : scenario == "mcp" || scenario == "mcp-tool-error" || scenario == "mcp-partial"
+                                     || scenario == "mcp-disconnect" || scenario == "mcp-stall" ? 2 : 1;
         check(chats == chats_before + expected_chats, "expected chat rounds per activation");
-        const int expected_tools = scenario == "mcp-loop" ? 32 : scenario == "mcp" || scenario == "mcp-tool-error" ? 2 : 0;
+        const int expected_tools = scenario == "mcp-loop" ? 32 : scenario == "mcp-disconnect" ? 1
+                                   : scenario == "mcp" || scenario == "mcp-tool-error" || scenario == "mcp-partial"
+                                       || scenario == "mcp-stall" ? 2 : 0;
         check(tool_calls == tools_before + expected_tools, "expected MCP calls per activation");
         QTest::keyClick(input, Qt::Key_Escape);
         QTest::qWait(50);

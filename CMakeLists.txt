@@ -694,7 +694,8 @@ if (BUILD_TESTS)
     endif()
 
     if (TARGET ollama)
-        add_executable(ollama_mcp_test test/ollamamcptest.cpp plugins/ollama/src/mcpclient.cpp)
+        add_executable(ollama_mcp_test test/ollamamcptest.cpp plugins/ollama/src/mcpclient.cpp
+                       plugins/ollama/src/mcpoauth.cpp)
         target_include_directories(ollama_mcp_test PRIVATE plugins/ollama/src)
         target_link_libraries(ollama_mcp_test PRIVATE Qt6::Core Qt6::Network Qt6::Test)
         set_target_properties(ollama_mcp_test PROPERTIES AUTOMOC ON)
