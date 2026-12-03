@@ -104,6 +104,35 @@ void AlbertTests::calculator_result_priority()
         }
 }
 
+void AlbertTests::ai_results_last()
+{
+    for (bool prioritize_perfect_match : {false, true})
+        for (bool used_ai : {false, true})
+            for (const auto &extension_id : {u"ollama"_s, u"claude"_s, u"codex"_s})
+            {
+                auto history = make_shared<unordered_map<ItemKey, double>>();
+                const ItemKey ai{extension_id, u"ask"_s};
+                if (used_ai)
+                    history->emplace(ai, 0.99);
+                UsageScoring scoring{prioritize_perfect_match, 1.0, history};
+                vector<RankItem> results{
+                    {StandardItem::make(ai.item_id, u"AI"_s, u""_s, {}), 1.0}
+                };
+                scoring.modifyMatchScores(extension_id, results);
+
+                // Even an unused, weak or zero-score match must precede AI actions.
+                // Reuse the item ID to ensure the policy is scoped to the plugin.
+                for (double score : {0.0, 0.01, 0.5, 1.0})
+                {
+                    RankItem other{StandardItem::make(ai.item_id, u"Other plugin result"_s, u""_s, {}),
+                                   scoring.modifiedMatchScore({u"other"_s, ai.item_id}, score)};
+                    QVERIFY(other > results.front());
+                    QVERIFY(results.front() < other);
+                    QCOMPARE(other.score, prioritize_perfect_match && score == 1.0 ? 2.0 : score);
+                }
+            }
+}
+
 void AlbertTests::topological_sort_linear()
 {
     auto result = topologicalSort(map<int, set<int>>{{1, {2}}, {2, {3}}, {3, {}}});

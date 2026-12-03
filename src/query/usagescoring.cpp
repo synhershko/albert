@@ -8,6 +8,13 @@ using namespace std;
 
 double UsageScoring::modifiedMatchScore(const ItemKey &key, double match_score) const
 {
+    // General-purpose AI actions always follow other plugins, including zero-score
+    // results. Neither usage history nor perfect-match priority should boost them.
+    if (key.extension_id == QLatin1String("ollama")
+        || key.extension_id == QLatin1String("claude")
+        || key.extension_id == QLatin1String("codex"))
+        return -1.0;
+
     // Successful calculations should precede even frequently used perfect matches
     // (whose usage-adjusted scores are below 3). Errors keep their normal rank.
     if (key.extension_id == QLatin1String("calculator_qalculate")
