@@ -727,6 +727,17 @@ if (BUILD_TESTS)
             set_tests_properties(obsidian_workflow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
         endif()
 
+        if (TARGET todolist AND TARGET obsidian AND TARGET widgetsboxmodel)
+            add_executable(todolist_workflow_test test/todolistworkflowtest.cpp)
+            target_link_libraries(todolist_workflow_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets)
+            add_dependencies(todolist_workflow_test todolist obsidian widgetsboxmodel)
+            add_test(NAME todolist_workflow_test COMMAND todolist_workflow_test -p $<TARGET_FILE_DIR:todolist>)
+            set_tests_properties(todolist_workflow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+            add_test(NAME todolist_without_obsidian_test COMMAND todolist_workflow_test -p $<TARGET_FILE_DIR:todolist>)
+            set_tests_properties(todolist_without_obsidian_test PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;TODO_TEST_NO_OBSIDIAN=1" TIMEOUT 30)
+        endif()
+
         if (TARGET claude AND TARGET codex AND TARGET widgetsboxmodel)
             add_executable(ai_runner_workflow_test test/airunnerworkflowtest.cpp)
             target_link_libraries(ai_runner_workflow_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets)

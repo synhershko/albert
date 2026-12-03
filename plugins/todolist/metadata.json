@@ -1,0 +1,7 @@
+{
+    "authors": ["@synhershko"],
+    "name": "To-do List",
+    "description": "Manage tasks in Obsidian or Todoist",
+    "license": "MIT",
+    "runtime_dependencies": ["qtkeychain"]
+}
