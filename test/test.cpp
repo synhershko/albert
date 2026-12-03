@@ -183,8 +183,10 @@ void AlbertTests::query_input_whitespace_data()
     QTest::newRow("whitespace only") << u"ordinary"_s << u"find "_s << u" \t\n"_s << u"<empty query>"_s << false;
     QTest::newRow("all items") << u"ordinary"_s << u"find "_s << u"  *  "_s << u""_s << false;
     QTest::newRow("quoted spaces") << u"ordinary"_s << u"find "_s << u"  \" hello \"  "_s << u"\" hello \""_s << false;
-    QTest::newRow("shell") << u"commandline"_s << u">"_s << u"  >  echo hello\\ "_s << u"  echo hello\\ "_s << true;
-    QTest::newRow("global shell") << u"commandline"_s << u">"_s << u"  echo hello\\ "_s << u"echo hello\\ "_s << false;
+    QTest::newRow("shell") << u"commandline"_s << u"!"_s << u"!  echo hello\\ "_s << u"  echo hello\\ "_s << true;
+    QTest::newRow("global shell") << u"commandline"_s << u"!"_s << u"  echo hello\\ "_s << u"echo hello\\ "_s << false;
+    QTest::newRow("shell leading whitespace") << u"commandline"_s << u"!"_s << u" !echo"_s << u"!echo"_s << false;
+    QTest::newRow("shell embedded marker") << u"commandline"_s << u"!"_s << u"echo !hello"_s << u"echo !hello"_s << false;
     QTest::newRow("root path") << u"rootbrowser"_s << u"/"_s << u"  / tmp/file "_s << u" tmp/file "_s << true;
     QTest::newRow("home path") << u"homebrowser"_s << u"~"_s << u" ~/file "_s << u"/file "_s << true;
     QTest::newRow("hash") << u"hash"_s << u"hash "_s << u" hash   data  "_s << u"  data  "_s << true;

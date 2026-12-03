@@ -55,7 +55,9 @@ QueryEngine::QueryEngine(ExtensionRegistry &registry)
 
         if (auto *h = dynamic_cast<albert::QueryHandler*>(e))
         {
-            auto t = settings->value(CFG_TRIGGER, h->defaultTrigger()).toString();
+            auto t = h->allowTriggerRemap()
+                         ? settings->value(CFG_TRIGGER, h->defaultTrigger()).toString()
+                         : h->defaultTrigger();
             auto f = settings->value(CFG_FUZZY, false).toBool();
 
             h->setTrigger(t);
@@ -158,9 +160,14 @@ unique_ptr<detail::Query> QueryEngine::query(QString string)
     if (const auto trimmed = string.trimmed(); !trimmed.isEmpty())
         fallbacks = this->fallbacks(trimmed);
 
+    const bool command_prefix = string.startsWith(u'!');
     const auto find_trigger = [&] {
         return ranges::find_if(active_triggers_.cbegin(), active_triggers_.cend(),
-                               [&](const auto &t){ return string.startsWith(t.first); });
+                               [&](const auto &t){
+            // Shell commands require an explicit marker at the very start of the input.
+            return string.startsWith(t.first)
+                && (t.second->id() != u"commandline"_s || command_prefix);
+        });
     };
     auto it = find_trigger();
     if (it == active_triggers_.cend())
