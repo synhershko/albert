@@ -4,6 +4,7 @@
 #include "asyncgeneratorqueryhandler.h"
 #include "backgroundexecutor.h"
 #include "download.h"
+#include "fallbackhandler.h"
 #include "generatorqueryhandler.h"
 #include "globalqueryhandler.h"
 #include "query.h"
@@ -132,6 +133,111 @@ void AlbertTests::ai_results_last()
                     QCOMPARE(other.score, prioritize_perfect_match && score == 1.0 ? 2.0 : score);
                 }
             }
+}
+
+namespace {
+class InputRecordingHandler : public GlobalQueryHandler, public FallbackHandler
+{
+public:
+    QString handler_id, configured_trigger;
+    mutable QString fallback_input;
+    mutable int fallback_calls = 0;
+
+    InputRecordingHandler(QString id, QString trigger)
+        : handler_id(std::move(id)), configured_trigger(std::move(trigger)) {}
+    QString id() const override { return handler_id; }
+    QString name() const override { return handler_id; }
+    QString description() const override { return {}; }
+    QString defaultTrigger() const override { return configured_trigger; }
+    vector<RankItem> rankItems(QueryContext &ctx) override
+    {
+        return {{StandardItem::make(u"input"_s, ctx.query(), ctx.trigger(), {}), 1.0}};
+    }
+    vector<shared_ptr<Item>> handleEmptyQuery() override
+    {
+        return {StandardItem::make(u"empty"_s, u"<empty query>"_s, {}, {})};
+    }
+    vector<shared_ptr<Item>> fallbacks(const QString &input) const override
+    {
+        fallback_input = input;
+        ++fallback_calls;
+        return {};
+    }
+};
+}
+
+void AlbertTests::query_input_whitespace_data()
+{
+    QTest::addColumn<QString>("handler_id");
+    QTest::addColumn<QString>("trigger");
+    QTest::addColumn<QString>("input");
+    QTest::addColumn<QString>("expected");
+    QTest::addColumn<bool>("triggered");
+
+    QTest::newRow("global") << u"ordinary"_s << u"find "_s << u" \t hello  world \n"_s << u"hello  world"_s << false;
+    QTest::newRow("unicode") << u"ordinary"_s << u"find "_s << u"\u2003hello\u00a0"_s << u"hello"_s << false;
+    QTest::newRow("triggered") << u"ordinary"_s << u"find "_s << u"  find   hello  world \n"_s << u"hello  world"_s << true;
+    QTest::newRow("empty trigger") << u"ordinary"_s << u"find "_s << u"  find "_s << u""_s << true;
+    QTest::newRow("no separator") << u"ordinary"_s << u"find "_s << u"find"_s << u"find"_s << false;
+    QTest::newRow("space trigger") << u"ordinary"_s << u" "_s << u" hello "_s << u"hello"_s << true;
+    QTest::newRow("whitespace only") << u"ordinary"_s << u"find "_s << u" \t\n"_s << u"<empty query>"_s << false;
+    QTest::newRow("all items") << u"ordinary"_s << u"find "_s << u"  *  "_s << u""_s << false;
+    QTest::newRow("quoted spaces") << u"ordinary"_s << u"find "_s << u"  \" hello \"  "_s << u"\" hello \""_s << false;
+    QTest::newRow("shell") << u"commandline"_s << u">"_s << u"  >  echo hello\\ "_s << u"  echo hello\\ "_s << true;
+    QTest::newRow("global shell") << u"commandline"_s << u">"_s << u"  echo hello\\ "_s << u"echo hello\\ "_s << false;
+    QTest::newRow("root path") << u"rootbrowser"_s << u"/"_s << u"  / tmp/file "_s << u" tmp/file "_s << true;
+    QTest::newRow("home path") << u"homebrowser"_s << u"~"_s << u" ~/file "_s << u"/file "_s << true;
+    QTest::newRow("hash") << u"hash"_s << u"hash "_s << u" hash   data  "_s << u"  data  "_s << true;
+    QTest::newRow("hash whitespace") << u"hash"_s << u"hash "_s << u"hash   "_s << u"  "_s << true;
+    QTest::newRow("global hash") << u"hash"_s << u"hash "_s << u"  md5 data  "_s << u"md5 data  "_s << false;
+    QTest::newRow("snippet search") << u"snippets"_s << u"snip "_s << u" snip  hello  "_s << u"hello"_s << true;
+    QTest::newRow("snippet create") << u"snippets"_s << u"snip "_s << u" snip  +  hello\n  "_s << u"+  hello\n  "_s << true;
+}
+
+void AlbertTests::query_input_whitespace()
+{
+    QFETCH(QString, handler_id);
+    QFETCH(QString, trigger);
+    QFETCH(QString, input);
+    QFETCH(QString, expected);
+    QFETCH(bool, triggered);
+    ExtensionRegistry registry;
+    QueryEngine engine(registry);
+    InputRecordingHandler handler(handler_id, trigger);
+    registry.registerExtension(&handler);
+    {
+        auto query = engine.query(input);
+        QTRY_VERIFY(!query->execution().isActive());
+        QCOMPARE(query->matches().count(), 1u);
+        QCOMPARE(query->matches()[0].item->text(), expected);
+        QCOMPARE(query->trigger(), triggered ? trigger : QString());
+        QCOMPARE(handler.fallback_calls, input.trimmed().isEmpty() ? 0 : 1);
+        QCOMPARE(handler.fallback_input, input.trimmed());
+    }
+    registry.deregisterExtension(&handler);
+}
+
+void AlbertTests::query_input_per_processor()
+{
+    ExtensionRegistry registry;
+    QueryEngine engine(registry);
+    InputRecordingHandler ordinary(u"ordinary"_s, u"find "_s);
+    InputRecordingHandler hash(u"hash"_s, u"hash "_s);
+    registry.registerExtension(&ordinary);
+    registry.registerExtension(&hash);
+    {
+        auto query = engine.query(u"  md5 data  "_s);
+        QTRY_VERIFY(!query->execution().isActive());
+        QCOMPARE(query->matches().count(), 2u);
+        for (unsigned i = 0; i < query->matches().count(); ++i)
+        {
+            const auto &result = query->matches()[i];
+            QCOMPARE(result.item->text(), result.extension->id() == u"hash"_s
+                                             ? u"md5 data  "_s : u"md5 data"_s);
+        }
+    }
+    registry.deregisterExtension(&hash);
+    registry.deregisterExtension(&ordinary);
 }
 
 void AlbertTests::topological_sort_linear()

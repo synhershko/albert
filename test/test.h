@@ -30,6 +30,9 @@ private slots:
     void match_conversion();
     void calculator_result_priority();
     void ai_results_last();
+    void query_input_whitespace_data();
+    void query_input_whitespace();
+    void query_input_per_processor();
 
     void matcher_empty();
     void matcher_single();

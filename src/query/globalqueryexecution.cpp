@@ -4,6 +4,7 @@
 #include "globalqueryexecution.h"
 #include "globalqueryhandler.h"
 #include "logging.h"
+#include "queryinput.h"
 #include "rankitem.h"
 #include "usagescoring.h"
 #include <QFutureWatcher>
@@ -56,11 +57,14 @@ GlobalQueryExecution::Private::Private(GlobalQueryExecution *execution,
     auto future = QtConcurrent::map(execution_contexts, [this](ExecutionContext &ctx) {
         try {
             auto t = system_clock::now();
-            if (q->context.query().isEmpty()) // important redirection
+            if (q->context.query().trimmed().isEmpty()) // important redirection
                 for (auto &item : ctx.handler->handleEmptyQuery()) // order ???
                     ctx.rank_items.emplace_back(::move(item), 0);
             else
-                ctx.rank_items = ctx.handler->rankItems(*q);
+            {
+                HandlerQueryContext context(*q, ctx.handler->id());
+                ctx.rank_items = ctx.handler->rankItems(context);
+            }
             ctx.handling_duration = duration_cast<milliseconds>(system_clock::now()-t).count();
 
             t = system_clock::now();
@@ -174,7 +178,7 @@ bool GlobalQueryExecution::isValid() const { return context.isValid(); }
 const QueryHandler &GlobalQueryExecution::handler() const { return context.handler(); }
 
 QString GlobalQueryExecution::query() const
-{ return context.query() == "*" ? QString() : context.query(); }
+{ return context.query().trimmed() == "*" ? QString() : context.query(); }
 
 QString GlobalQueryExecution::trigger() const { return context.trigger(); }
 

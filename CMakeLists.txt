@@ -194,6 +194,7 @@ set(LIB_SRC
     src/query/query.cpp
     src/query/queryengine.cpp
     src/query/queryengine.h
+    src/query/queryinput.h
     src/query/queryexecution.cpp
     src/query/queryhandler.cpp
     src/query/queryresults.cpp

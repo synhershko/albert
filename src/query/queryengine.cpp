@@ -6,6 +6,7 @@
 #include "globalqueryhandler.h"
 #include "logging.h"
 #include "queryengine.h"
+#include "queryinput.h"
 #include "queryresults.h"
 #include "query.h"
 #include "usagedatabase.h"
@@ -154,18 +155,32 @@ UsageScoring QueryEngine::usageScoring() const
 unique_ptr<detail::Query> QueryEngine::query(QString string)
 {
     vector<QueryResult> fallbacks;
-    if (!string.isEmpty())
-        fallbacks = this->fallbacks(string);
+    if (const auto trimmed = string.trimmed(); !trimmed.isEmpty())
+        fallbacks = this->fallbacks(trimmed);
+
+    const auto find_trigger = [&] {
+        return ranges::find_if(active_triggers_.cbegin(), active_triggers_.cend(),
+                               [&](const auto &t){ return string.startsWith(t.first); });
+    };
+    auto it = find_trigger();
+    if (it == active_triggers_.cend())
+    {
+        // Honor explicit whitespace triggers first. Keep trailing separators until
+        // after matching, so e.g. "claude " still opens an empty triggered query.
+        qsizetype first = 0;
+        while (first < string.size() && string.at(first).isSpace())
+            ++first;
+        string = string.mid(first);
+        it = find_trigger();
+    }
 
     QString trigger;
     albert::QueryHandler *handler;
-    if (auto it = ranges::find_if(active_triggers_.cbegin(), active_triggers_.cend(),
-                                  [&](const auto &t){ return string.startsWith(t.first); });
-        it != active_triggers_.cend())
+    if (it != active_triggers_.cend())
     {
         trigger = it->first;
         handler = it->second;
-        string = string.mid(trigger.size());
+        string = normalizedQueryInput(string.mid(trigger.size()), handler->id());
     }
     else
         handler = &global_query_;
