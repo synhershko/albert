@@ -1,0 +1,8 @@
+{
+    "authors": ["@synhershko"],
+    "description": "Run Claude tasks in a separate window with live progress and copyable output",
+    "license": "MIT",
+    "maintainers": ["@synhershko"],
+    "name": "Claude",
+    "url": "https://github.com/albertlauncher/albert"
+}

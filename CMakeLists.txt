@@ -101,6 +101,7 @@ set(LIB_PUBLIC_HEADER
     include/albert/logging.h
     include/albert/matchconfig.h
     include/albert/matcher.h
+    include/albert/markdownpreview.h
     include/albert/messagebox.h
     include/albert/networkutil.h
     include/albert/notification.h
@@ -682,6 +683,16 @@ if (BUILD_TESTS)
     add_test(NAME icon_test COMMAND icon_test)
     set_tests_properties(icon_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 
+    if (TARGET claude OR TARGET codex)
+        add_executable(ai_runner_test test/airunnertest.cpp lib/airunner/runwindow.cpp)
+        target_include_directories(ai_runner_test PRIVATE lib/airunner include)
+        target_link_libraries(ai_runner_test PRIVATE Qt6::Widgets Qt6::Test)
+        target_compile_features(ai_runner_test PRIVATE cxx_std_23)
+        set_target_properties(ai_runner_test PROPERTIES AUTOMOC ON)
+        add_test(NAME ai_runner_test COMMAND ai_runner_test)
+        set_tests_properties(ai_runner_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+    endif()
+
     if (TARGET ollama)
         add_executable(ollama_mcp_test test/ollamamcptest.cpp plugins/ollama/src/mcpclient.cpp)
         target_include_directories(ollama_mcp_test PRIVATE plugins/ollama/src)
@@ -692,6 +703,15 @@ if (BUILD_TESTS)
     endif()
 
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if (TARGET claude AND TARGET codex AND TARGET widgetsboxmodel)
+            add_executable(ai_runner_workflow_test test/airunnerworkflowtest.cpp)
+            target_link_libraries(ai_runner_workflow_test PRIVATE albert::libalbert Qt6::Test Qt6::Widgets)
+            target_compile_definitions(ai_runner_workflow_test PRIVATE AI_RUNNER_FIXTURE="$<TARGET_FILE:ai_runner_test>")
+            add_dependencies(ai_runner_workflow_test claude codex widgetsboxmodel ai_runner_test)
+            add_test(NAME ai_runner_workflow_test COMMAND ai_runner_workflow_test -p $<TARGET_FILE_DIR:claude>)
+            set_tests_properties(ai_runner_workflow_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+        endif()
+
         add_executable(messagehandler_test test/messagehandlertest.cpp src/app/messagehandler.cpp)
         target_include_directories(messagehandler_test PRIVATE src/app)
         target_link_libraries(messagehandler_test PRIVATE Qt6::Core Qt6::Test)
