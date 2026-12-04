@@ -72,7 +72,7 @@ static void runChecks()
         context.text = "warpsearch/web";
         check(handler->rankItems(context).size() == 1, "slash query remains strict in both modes");
         context.text = "warpsearch";
-        check((handler->rankItems(context).size() > 2) == enabled,
+        check(QTest::qWaitFor([&] { return (handler->rankItems(context).size() > 2) == enabled; }),
               "ordinary queries broaden only when explicitly configured");
     }
     context.valid = false;

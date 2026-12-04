@@ -30,6 +30,8 @@
 #include "icon.h"
 #include "inputhistory.h"
 #include "itemindex.h"
+#include "indexqueryhandler.h"
+#include "querycontext.h"
 #include "levenshtein.h"
 #include "matcher.h"
 #include "plugininstance.h"
@@ -1877,4 +1879,81 @@ void AlbertTests::results_mutation_callback_destruction()
         }
         QVERIFY(!query);
     }
+}
+
+void AlbertTests::index_scale()
+{
+    for (bool fuzzy : {false, true}) {
+        ItemIndex index({.fuzzy = fuzzy});
+        vector<IndexItem> items;
+        for (int i = 0; i < 100000; ++i) {
+            auto name = QString("project%1 file%2.txt").arg(i / 100).arg(i % 100, 3, 10, QChar('0'));
+            items.emplace_back(StandardItem::make(QString::number(i), {}, {}, {}), name);
+        }
+        QElapsedTimer timer;
+        timer.start();
+        index.setItems(std::move(items));
+        qInfo() << "100,000 items: filename build fuzzy=" << fuzzy << timer.elapsed() << "ms";
+        timer.restart();
+        for (int i = 0; i < 100; ++i)
+            QVERIFY(!index.search("project42 file042", [] { return true; }).empty());
+        qInfo() << "100 filename queries fuzzy=" << fuzzy << timer.elapsed() << "ms";
+    }
+}
+
+void AlbertTests::index_cancellation()
+{
+    for (bool fuzzy : {false, true}) {
+        ItemIndex index({.fuzzy = fuzzy});
+        vector<IndexItem> items;
+        for (int i = 0; i < 10000; ++i)
+            items.emplace_back(StandardItem::make(QString::number(i), {}, {}, {}),
+                               QString("project%1 readme.txt").arg(i));
+        index.setItems(std::move(items));
+        for (const auto &query : {"", "project", "projet", "project readme"}) {
+            QVERIFY(index.search(query, [] { return false; }).empty());
+            int checks = 0;
+            QVERIFY(index.search(query, [&] { return ++checks < 10; }).empty());
+            QVERIFY(checks >= 1);
+        }
+    }
+}
+
+void AlbertTests::index_snapshot_retirement()
+{
+    struct Handler : IndexQueryHandler {
+        QString id() const override { return "snapshot-test"; }
+        QString name() const override { return "Snapshot test"; }
+        QString description() const override { return {}; }
+        void updateIndexItems() override {}
+    } handler;
+    struct Context : QueryContext {
+        const QueryHandler &handler_;
+        UsageScoring scoring{false, 0, {}};
+        explicit Context(const QueryHandler &h) : handler_(h) {}
+        bool isValid() const override { return true; }
+        const QueryHandler &handler() const override { return handler_; }
+        QString trigger() const override { return {}; }
+        QString query() const override { return {}; }
+        const UsageScoring &usageScoring() const override { return scoring; }
+    } context(handler);
+    handler.setFuzzyMatching(false);
+    bool retired = false;
+    bool saw_replacement = false;
+    shared_ptr<Item> old(new StandardItem(QString("old"), {}, {}, {}), [&](Item *item) {
+        // Item destruction is allowed to reenter search. Neither index publication nor
+        // retirement may hold the handler's mutex while running this callback.
+        const auto results = handler.rankItems(context);
+        saw_replacement = results.size() == 1 && results.front().item->id() == "new";
+        retired = true;
+        delete item;
+    });
+    vector<IndexItem> initial;
+    initial.emplace_back(std::move(old), "old");
+    handler.setIndexItems(std::move(initial));
+    vector<IndexItem> replacement;
+    replacement.emplace_back(StandardItem::make(QString("new"), {}, {}, {}), "new");
+    handler.setIndexItems(std::move(replacement));
+    QVERIFY(retired);
+    QVERIFY(saw_replacement);
 }

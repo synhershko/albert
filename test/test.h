@@ -45,6 +45,9 @@ private slots:
     void matcher_underscore();
 
 
+    void index_scale();
+    void index_cancellation();
+    void index_snapshot_retirement();
     void index_empty();
     void index_multiple();
     void index_multiple_ordered();

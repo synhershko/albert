@@ -126,6 +126,9 @@ vector<WordMatch> ItemIndex::Private::getWordMatches(const QString &word,
                                                      const function<bool()> &stop_requested) const
 {
     vector<WordMatch> matches;
+    size_t cancellation_tick = 0;
+    if (!stop_requested())
+        return {};
     const uint word_length = word.length();
 
     // Get range of perfect prefix match words
@@ -137,8 +140,10 @@ vector<WordMatch> ItemIndex::Private::getWordMatches(const QString &word,
             );
 
     // Store perfect prefix match words
-    for (auto it = eq_begin; it != eq_end; ++it)
+    for (auto it = eq_begin; it != eq_end; ++it) {
+        if ((++cancellation_tick & 255) == 0 && !stop_requested()) return {};
         matches.emplace_back(*it, word_length);
+    }
 
     // Get the (fuzzy) prefix matches
     if (config.fuzzy)
@@ -153,7 +158,7 @@ vector<WordMatch> ItemIndex::Private::getWordMatches(const QString &word,
         unordered_map<Index, uint> word_match_counts;
         for (const QString &n_gram : ngrams)
         {
-            if (!stop_requested)
+            if (!stop_requested())
                 return {};
 
             // Get the ngram occurrences
@@ -162,6 +167,7 @@ vector<WordMatch> ItemIndex::Private::getWordMatches(const QString &word,
                 // Iterate all ngram occurrences
                 for (const auto &ngram_occurrences : it->second)
                 {
+                    if ((++cancellation_tick & 255) == 0 && !stop_requested()) return {};
                     // Excluding the existing perfect matches
                     if (exclude_begin <= ngram_occurrences.index
                         && ngram_occurrences.index < exclude_end)
@@ -186,7 +192,7 @@ vector<WordMatch> ItemIndex::Private::getWordMatches(const QString &word,
 
         for (const auto &[word_idx, ngram_count]: word_match_counts)
         {
-            if (!stop_requested)
+            if (!stop_requested())
                 return {};
 
             if (ngram_count < minimum_match_count)
@@ -209,10 +215,13 @@ vector<StringMatch> ItemIndex::Private::getStringMatches(const QString &word,
                                                          const function<bool()> &stop_requested) const
 {
     vector<StringMatch> string_matches;
+    size_t cancellation_tick = 0;
 
     for (const auto &word_match : getWordMatches(word, stop_requested))
-        for (const auto &occurrence : word_match.word_index_item.occurrences)
+        for (const auto &occurrence : word_match.word_index_item.occurrences) {
+            if ((++cancellation_tick & 255) == 0 && !stop_requested()) return {};
             string_matches.emplace_back(occurrence.index, occurrence.position, word_match.match_length);
+        }
 
     sort(string_matches.begin(), string_matches.end(),
          [](auto &l, auto &r){ return l.index < r.index; });
@@ -298,13 +307,15 @@ void ItemIndex::setItems(vector<IndexItem> &&index_items)
         word_refs.shrink_to_fit();
 
     unique_lock lock(d->mutex);
-    d->index = new_index;
+    d->index = ::move(new_index);
 }
 
 vector<albert::RankItem> ItemIndex::search(const QString &string,
                                            const function<bool()> &stop_requested) const
 {
     vector<RankItem> result;
+    size_t cancellation_tick = 0;
+    if (!stop_requested()) return {};
     const auto words = preprocessQuery(string, d->config);
     shared_lock lock(d->mutex);
 
@@ -314,8 +325,11 @@ vector<albert::RankItem> ItemIndex::search(const QString &string,
         {
             // Return all items
             result.reserve(d->index.items.size());
-            for (const auto &item : d->index.items)
+            for (const auto &item : d->index.items) {
+                if ((++cancellation_tick & 255) == 0 && !stop_requested()) return {};
                 result.emplace_back(item, 0.0f);
+            }
+            if (!stop_requested()) return {};
             return result;
         }
     }
@@ -327,7 +341,7 @@ vector<albert::RankItem> ItemIndex::search(const QString &string,
         // In case of multiple words intersect. Todo: user chooses strategy
         for (int w = 1; w < words.size(); ++w)
         {
-            if (!stop_requested || string_matches.empty())
+            if (!stop_requested() || string_matches.empty())
                 return {};
 
             vector<StringMatch> other_string_matches = d->getStringMatches(words[w], stop_requested);
@@ -338,6 +352,7 @@ vector<albert::RankItem> ItemIndex::search(const QString &string,
             vector<StringMatch> new_string_matches;
             for (auto lit = string_matches.cbegin(); lit != string_matches.cend();)
             {
+                if (!stop_requested()) return {};
                 // Build a range of upcoming left_matches with same index
                 auto elit = lit;
                 while(elit != string_matches.cend() && lit->index==elit->index)
@@ -368,6 +383,7 @@ vector<albert::RankItem> ItemIndex::search(const QString &string,
         // Build the list of matched items with their highest scoring match
         for (const auto &match : string_matches)
         {
+            if ((++cancellation_tick & 255) == 0 && !stop_requested()) return {};
             double score = (double)match.match_len / d->index.strings[match.index].max_match_len;
 
             const auto &[it, success] =
@@ -384,5 +400,6 @@ vector<albert::RankItem> ItemIndex::search(const QString &string,
             result.emplace_back(d->index.items[item_idx], score);
 
     }
+    if (!stop_requested()) return {};
     return result;
 }
